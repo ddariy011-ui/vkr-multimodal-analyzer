@@ -65,19 +65,29 @@ def load_nlp():
         nlp = spacy.load("en_core_web_sm")
     return nlp, wn
 
-def load_nlp():
-    nltk.download("wordnet", quiet=True)
-    nltk.download("omw-1.4", quiet=True)
-    from nltk.corpus import wordnet as wn
-    nlp = spacy.load("en_core_web_sm")
-    return nlp, wn
+with st.spinner("Инициализация лингвистических модулей (spaCy + WordNet)..."):
+    nlp, wn = load_nlp()
 
-nlp, wn = load_nlp()
-
-HEDGING_WORDS = {"might", "may", "could", "would", "suggest", "suggests", "suggested", "appear", "appears", "likely", "possibly", "perhaps", "indicate", "indicates", "hypothesis", "potential", "potentially", "seem", "seems", "roughly", "approximately"}
-CONNECTORS = {"however", "therefore", "consequently", "moreover", "furthermore", "whereas", "although", "nevertheless", "thus", "hence", "because", "since", "while", "despite", "yet"}
-GENRE_CLICHES = [r"key takeaways?", r"call to action", r"next steps?", r"welcome to", r"thank you for your attention", r"in conclusion", r"summary", r"overview", r"introduction", r"спасибо за внимание"]
-INTENSIFIERS = {"crucial", "profound", "groundbreaking", "urgent", "astonishing", "dramatic", "drastically", "fundamental", "massive", "vast", "critical", "vital", "unprecedented", "escalating", "severe", "major"}
+HEDGING_WORDS = {
+    "might", "may", "could", "would", "suggest", "suggests", "suggested", "appear", "appears",
+    "likely", "unlikely", "possibly", "perhaps", "presumably", "indicate", "indicates", "indicated",
+    "hypothesis", "hypothesize", "estimate", "estimated", "potential", "potentially", "seem", "seems",
+    "apparently", "arguably", "roughly", "approximately"
+}
+CONNECTORS = {
+    "however", "therefore", "consequently", "moreover", "furthermore", "whereas", "although",
+    "nevertheless", "nonetheless", "thus", "hence", "besides", "meanwhile", "conversely", "instead",
+    "because", "since", "while", "despite", "yet"
+}
+GENRE_CLICHES = [
+    r"key takeaways?", r"call to action", r"next steps?", r"welcome to", r"thank you for your attention",
+    r"in conclusion", r"summary", r"overview", r"introduction", r"спасибо за внимание"
+]
+INTENSIFIERS = {
+    "crucial", "profound", "groundbreaking", "urgent", "astonishing", "dramatic", "drastically",
+    "fundamental", "fundamentally", "massive", "vast", "critical", "vital", "unprecedented", "escalating",
+    "severe", "serious", "major", "primary", "significant"
+}
 
 def extract_source_text(uploaded_file):
     name = uploaded_file.name.lower()
@@ -134,13 +144,13 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if len(s_alpha) < 2:
             continue
 
-        # Проверка жанровых клише и оценочности
+        # Проверка жанровых клише и оценочности (только реальные вхождения из текста слайда)
         for c in GENRE_CLICHES:
             if re.search(c, s_sent, re.IGNORECASE):
-                genres.append(f"Клише: «{s_sent}»")
+                genres.append(f"Презентационное клише: «{s_sent}»")
         for t in s_alpha:
             if t.lemma_.lower() in INTENSIFIERS and t.lemma_.lower() not in full_src_lower:
-                genres.append(f"Добавлен интенсификатор «{t.text}» в «{s_sent[:50]}...»")
+                genres.append(f"Добавлен оценочный интенсификатор «{t.text}» в «{s_sent[:55]}...»")
 
         best_idx = int(np.argmax(sim_mat[i])) if sim_mat.shape[1] > 0 else 0
         best_sim = sim_mat[i][best_idx] if sim_mat.shape[1] > 0 else 0.0
@@ -172,9 +182,9 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
                     if rel == "synonym":
                         syns.append(f"«{ot_tok.text}» → «{st_tok.text}»")
                     elif rel == "generalization":
-                        gens.append(f"«{ot_tok.text}» → «{st_tok.text}»")
+                        gens.append(f"«{ot_tok.text}» → «{st_tok.text}» (родовое)")
                     elif rel == "specification":
-                        specs.append(f"«{ot_tok.text}» → «{st_tok.text}»")
+                        specs.append(f"«{ot_tok.text}» → «{st_tok.text}» (видовое)")
 
         # Плотность терминов
         o_terms = [t.text for t in o_alpha if t.pos_ in ("NOUN", "PROPN")]
@@ -187,7 +197,7 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         # Компрессия и эллипсис
         is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
         if is_ellip:
-            comps.append(f"[Эллипсис]: «{o_sent[:50]}...» → «{s_sent}»")
+            comps.append(f"[Эллипсис/Назывное]: «{o_sent[:50]}...» → «{s_sent}»")
         elif len(o_alpha) - len(s_alpha) >= 6:
             comps.append(f"[Сжатие -{len(o_alpha)-len(s_alpha)} сл.]: «{o_sent[:55]}...» → «{s_sent[:55]}...»")
 
@@ -212,7 +222,7 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         "hallucinations": fmt(halls)
     }
 
-def analyze_visuals_light(page, doc_pdf, slide_text, best_context, has_conn_loss):
+def analyze_visuals_light(page, doc_pdf, slide_text, has_conn_loss):
     blocks = page.get_text("blocks")
     text_blocks = [b for b in blocks if b[6] == 0 and len(b[4].strip()) > 10]
     text_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in text_blocks)
@@ -408,7 +418,6 @@ if run_btn:
 
             shifts = analyze_slide_transformations(matched_src_sents, slide_sents, source_text.lower(), src_nums)
 
-            # Опущенные предложения
             omitted = []
             if matched_src_sents and slide_sents:
                 v_om = TfidfVectorizer(stop_words="english")
@@ -426,7 +435,7 @@ if run_btn:
             loc_err = f"Сбой локализации (кириллица): «{' '.join(cyr[:8])}»" if cyr else "не выявлено"
 
             has_conn_loss = shifts.get("connectors", "не выявлено") != "не выявлено"
-            vis_desc, vis_func, dom, coh, spat_desc, comp_note = analyze_visuals_light(page, doc_pdf, slide_text, best_context, has_conn_loss)
+            vis_desc, vis_func, dom, coh, spat_desc, comp_note = analyze_visuals_light(page, doc_pdf, slide_text, has_conn_loss)
 
             records.append({
                 "ID_презентации": art_id,
