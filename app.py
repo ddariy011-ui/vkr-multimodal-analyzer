@@ -24,6 +24,64 @@ from openpyxl.utils import get_column_letter
 
 st.set_page_config(page_title="Multimodal Discourse Analyzer", layout="wide", page_icon="🎓")
 
+# --- КАСТОМНЫЙ CSS ДЛЯ КОМПАКТНОГО ЗАГОЛОВКА И ПРЯМОУГОЛЬНЫХ КНОПОК НАВИГАЦИИ ---
+st.markdown("""
+<style>
+    /* Поднимаем контент выше, убирая лишний отступ сверху */
+    .block-container {
+        padding-top: 1.5rem !important;
+        padding-bottom: 2rem !important;
+    }
+    /* Аккуратный компактный заголовок */
+    .custom-title {
+        font-size: 1.65rem;
+        font-weight: 700;
+        color: #1E293B;
+        margin-top: 0;
+        margin-bottom: 0.8rem;
+        line-height: 1.2;
+    }
+    /* Превращаем radio-кнопки в стильные прямоугольные кнопки */
+    div[role="radiogroup"] {
+        display: flex;
+        flex-direction: row;
+        gap: 10px;
+        margin-bottom: 1.2rem;
+    }
+    div[role="radiogroup"] > label {
+        background-color: #E2E8F0; /* Чуть темнее белого фона */
+        border: 1px solid #CBD5E1;
+        border-radius: 8px;
+        padding: 8px 18px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    }
+    div[role="radiogroup"] > label:hover {
+        background-color: #CBD5E1;
+        border-color: #94A3B8;
+    }
+    /* Прячем стандартный кружок radio-кнопки */
+    div[role="radiogroup"] > label > div:first-child {
+        display: none !important;
+    }
+    /* Текст внутри кнопок */
+    div[role="radiogroup"] > label p {
+        font-size: 0.95rem !important;
+        font-weight: 600 !important;
+        color: #1E293B !important;
+        margin: 0 !important;
+    }
+    /* Выделение активной (выбранной) вкладки */
+    div[role="radiogroup"] > label[data-checked="true"],
+    div[role="radiogroup"] > label:has(input:checked) {
+        background-color: #CBD5E1 !important;
+        border: 2px solid #475569 !important;
+        box-shadow: inset 0 1px 3px rgba(0,0,0,0.1);
+    }
+</style>
+""", unsafe_allow_html=True)
+
 BASE_DIR = "VKR_Corpus_Storage"
 DB_FILE = os.path.join(BASE_DIR, "corpus_db.pkl")
 IMG_DIR = os.path.join(BASE_DIR, "slides_img")
@@ -380,7 +438,7 @@ def build_styled_excel(df_slides, df_summary):
                 else:
                     cell.value = row.get(col_name, "")
 
-        # Вертикальное объединение ячеек (ID, Метаданные, Сервис) для каждой презентации как на скриншоте
+        # Вертикальное объединение ячеек (ID, Метаданные, Сервис) для каждой презентации
         if not sub_df.empty:
             start_r = 3
             for i in range(1, len(sub_df) + 1):
@@ -404,7 +462,6 @@ def build_styled_excel(df_slides, df_summary):
 
         ws.freeze_panes = "F3"
 
-    # Вкладка со сводной статистикой
     ws_sum = wb.create_sheet(title="Сводная_статистика")
     for c_i, col_name in enumerate(df_summary.columns, start=1):
         c = ws_sum.cell(row=1, column=c_i, value=col_name.replace("_", " "))
@@ -431,22 +488,8 @@ run_btn = st.sidebar.button("🚀 Запустить анализ и сохра�
 if not st.session_state.pres_summary.empty:
     st.sidebar.success(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
 
-# --- ВЕРХНЯЯ ПАНЕЛЬ С ЗАГОЛОВКОМ И ПОСТОЯННОЙ КНОПКОЙ СКАЧИВАНИЯ EXCEL ---
-col_title, col_dl = st.columns([3, 1.3])
-with col_title:
-    st.title("🎓 Цифровой анализатор мультимодальных вторичных текстов")
-with col_dl:
-    st.write("")
-    if not st.session_state.slides_corpus.empty:
-        excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
-        st.download_button(
-            label="📥 Скачать весь корпус в Excel (.xlsx)",
-            data=excel_bytes,
-            file_name="Корпус_диплом_Мультимодальные_трансформации.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            use_container_width=True
-        )
+# --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ НАВИГАЦИИ ---
+st.markdown('<div class="custom-title">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
 
 tab_names = ["🔬 Послайдовый разбор", "⚖️ Сравнение сервисов", "📈 Статистика и графики", "🗂️ Реестр корпуса"]
 active_tab = st.radio("Разделы:", tab_names, horizontal=True, label_visibility="collapsed", key="nav_radio")
@@ -619,7 +662,6 @@ if active_tab == "🔬 Послайдовый разбор":
         c3.metric("Утрата Hedging", f"{cur_sum['Утрата_хеджирования_%']}%")
         c4.metric("Утрата коннекторов", f"{cur_sum['Утрата_коннекторов_%']}%")
 
-        # Жесткая привязка контейнера к выбранной паре (s_id + s_srv), чтобы слайды не залипали при переключении!
         with st.container():
             for _, r in cur_sld.iterrows():
                 s_num = int(r["Номер_слайда"])
@@ -630,7 +672,7 @@ if active_tab == "🔬 Послайдовый разбор":
                     if os.path.exists(img_p):
                         st.image(img_p, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                 with col_t:
-                    df_disp = pd.DataFrame([r]).drop(columns=["Скриншот_слайда"]).T.rename(columns={0: "Выявленные трансформации"})
+                    df_disp = pd.DataFrame(r.drop(labels=["Скриншот_слайда"])).rename(columns={r.name: "Выявленные трансформации"})
                     st.dataframe(df_disp, use_container_width=True)
                 st.divider()
 
@@ -674,7 +716,20 @@ elif active_tab == "🗂️ Реестр корпуса":
     if st.session_state.pres_summary.empty:
         st.info("Реестр пуст.")
     else:
-        st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
+        col_r1, col_r2 = st.columns([3, 1.5])
+        with col_r1:
+            st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
+        with col_r2:
+            excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
+            st.download_button(
+                label="📥 Скачать весь корпус в Excel (.xlsx)",
+                data=excel_bytes,
+                file_name="Корпус_диплом_Мультимодальные_трансформации.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True
+            )
+
         for idx, row in st.session_state.pres_summary.iterrows():
             pair_key = f"{row['ID_презентации']} — {row['ИИ_сервис']}"
             with st.container(border=True):
