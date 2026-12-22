@@ -1,0 +1,13 @@
+streamlit
+pymupdf
+python-docx
+spacy
+nltk
+scikit-learn
+lexicalrichness
+pandas
+numpy
+openpyxl
+pillow
+plotly
+https://github.com
