@@ -54,6 +54,11 @@ if "selected_pair_view" not in st.session_state:
 if "edit_target" not in st.session_state:
     st.session_state.edit_target = None
 
+# Безопасное переключение вкладки до отрисовки виджета
+if "jump_to_tab" in st.session_state and st.session_state.jump_to_tab:
+    st.session_state.nav_radio = st.session_state.jump_to_tab
+    st.session_state.jump_to_tab = None
+
 @st.cache_resource
 def load_nlp():
     nltk.download("wordnet", quiet=True)
@@ -71,19 +76,19 @@ def load_nlp():
     nlp = spacy.load(model_dir)
     return nlp, wn
 
-with st.spinner("Инициализация лингвистических модулей (spaCy + WordNet)..."):
+with st.spinner("Загрузка лингвистических модулей (spaCy + WordNet)..."):
     nlp, wn = load_nlp()
 
 HEDGING_WORDS = {
     "might", "may", "could", "would", "suggest", "suggests", "suggested", "appear", "appears",
     "likely", "unlikely", "possibly", "perhaps", "presumably", "indicate", "indicates", "indicated",
     "hypothesis", "hypothesize", "estimate", "estimated", "potential", "potentially", "seem", "seems",
-    "apparently", "arguably", "roughly", "approximately"
+    "apparently", "arguably", "roughly", "approximately", "around", "nearly", "almost"
 }
 CONNECTORS = {
     "however", "therefore", "consequently", "moreover", "furthermore", "whereas", "although",
     "nevertheless", "nonetheless", "thus", "hence", "besides", "meanwhile", "conversely", "instead",
-    "because", "since", "while", "despite", "yet"
+    "because", "since", "while", "despite", "yet", "so", "accordingly"
 }
 GENRE_CLICHES = [
     r"key takeaways?", r"call to action", r"next steps?", r"welcome to", r"thank you for your attention",
@@ -92,7 +97,7 @@ GENRE_CLICHES = [
 INTENSIFIERS = {
     "crucial", "profound", "groundbreaking", "urgent", "astonishing", "dramatic", "drastically",
     "fundamental", "fundamentally", "massive", "vast", "critical", "vital", "unprecedented", "escalating",
-    "severe", "serious", "major", "primary", "significant"
+    "severe", "serious", "major", "primary", "significant", "resilient"
 }
 
 def extract_source_text(uploaded_file):
@@ -107,37 +112,62 @@ def extract_source_text(uploaded_file):
         return "\n".join([page.get_text("text") for page in doc])
     return ""
 
-def get_wordnet_rel(w1, w2):
+def lemmatize_for_tfidf(texts):
+    res = []
+    for txt in texts:
+        doc = nlp(txt.lower())
+        lemmas = [t.lemma_ for t in doc if t.is_alpha and not t.is_stop and len(t.text) > 2]
+        res.append(" ".join(lemmas) if lemmas else txt.lower())
+    return res
+
+def get_wordnet_rel(w1, w2, pos_tag=None):
     w1, w2 = w1.lower(), w2.lower()
     if w1 == w2:
         return None
-    s1, s2 = wn.synsets(w1), wn.synsets(w2)
+    wn_pos = {"NOUN": wn.NOUN, "VERB": wn.VERB, "ADJ": wn.ADJ, "ADV": wn.ADV}.get(pos_tag)
+    s1 = wn.synsets(w1, pos=wn_pos) if wn_pos else wn.synsets(w1)
+    s2 = wn.synsets(w2, pos=wn_pos) if wn_pos else wn.synsets(w2)
     if not s1 or not s2:
         return None
     if set(s1) & set(s2):
         return "synonym"
-    h1 = set(h for s in s1 for h in s.closure(lambda x: x.hypernyms(), depth=2))
-    h2 = set(h for s in s2 for h in s.closure(lambda x: x.hypernyms(), depth=2))
-    if set(s2) & h1:
-        return "generalization"
-    if set(s1) & h2:
-        return "specification"
-    for syn1 in s1[:2]:
-        for syn2 in s2[:2]:
+    if wn_pos in (wn.NOUN, wn.VERB):
+        h1 = set(h for s in s1 for h in s.closure(lambda x: x.hypernyms(), depth=3))
+        h2 = set(h for s in s2 for h in s.closure(lambda x: x.hypernyms(), depth=3))
+        if set(s2) & h1:
+            return "generalization"
+        if set(s1) & h2:
+            return "specification"
+    for syn1 in s1[:3]:
+        for syn2 in s2[:3]:
             if syn1.pos() == syn2.pos():
                 sim = syn1.wup_similarity(syn2)
-                if sim and sim >= 0.82:
+                if sim and sim >= 0.75:
                     return "synonym"
     return None
+
+def check_semantic_nominalization(verb_or_adj_lemma, noun_lemma):
+    if noun_lemma[:4] == verb_or_adj_lemma[:4] and noun_lemma.endswith(("tion", "ment", "ance", "ence", "ity", "ness", "sion", "al", "ing", "ure", "cy")):
+        return True
+    for s in wn.synsets(verb_or_adj_lemma):
+        for l in s.lemmas():
+            for rel_form in l.derivationally_related_forms():
+                if rel_form.name().lower() == noun_lemma:
+                    return True
+    return False
 
 def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower, src_nums):
     if not matched_src_sents or not slide_sents:
         return {}
-    vec = TfidfVectorizer(stop_words="english")
+
+    lem_src = lemmatize_for_tfidf(matched_src_sents)
+    lem_sld = lemmatize_for_tfidf(slide_sents)
+
+    vec = TfidfVectorizer(ngram_range=(1, 2))
     try:
-        tfidf = vec.fit_transform(matched_src_sents + slide_sents)
-        src_m = tfidf[:len(matched_src_sents)]
-        sld_m = tfidf[len(matched_src_sents):]
+        tfidf = vec.fit_transform(lem_src + lem_sld)
+        src_m = tfidf[:len(lem_src)]
+        sld_m = tfidf[len(lem_src):]
         sim_mat = cosine_similarity(sld_m, src_m)
     except Exception:
         sim_mat = np.zeros((len(slide_sents), len(matched_src_sents)))
@@ -157,59 +187,64 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
             if t.lemma_.lower() in INTENSIFIERS and t.lemma_.lower() not in full_src_lower:
                 genres.append(f"Добавлен оценочный интенсификатор «{t.text}» в «{s_sent[:55]}...»")
 
-        best_idx = int(np.argmax(sim_mat[i])) if sim_mat.shape[1] > 0 else 0
-        best_sim = sim_mat[i][best_idx] if sim_mat.shape[1] > 0 else 0.0
-        o_sent = matched_src_sents[best_idx]
+        top_s_indices = np.argsort(sim_mat[i])[::-1][:2] if sim_mat.shape[1] > 0 else []
+        best_sim = sim_mat[i][top_s_indices[0]] if len(top_s_indices) > 0 else 0.0
 
         sld_nums = set(re.findall(r"\b\d+(?:[\.,]\d+)?\b", s_sent)) - src_nums
         new_nouns = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN") and len(t.text) > 4 and t.lemma_.lower() not in full_src_lower]
-        if best_sim < 0.12 and len(s_alpha) >= 5 and not any(re.search(c, s_sent, re.IGNORECASE) for c in GENRE_CLICHES):
+        if best_sim < 0.06 and len(s_alpha) >= 5 and not any(re.search(c, s_sent, re.IGNORECASE) for c in GENRE_CLICHES):
             reason = f"новые цифры: {sld_nums}" if sld_nums else f"новые понятия: {', '.join(new_nouns[:3])}"
             halls.append(f"Неподтвержденный тезис ({reason}): «{s_sent}»")
 
-        if best_sim < 0.15:
+        if best_sim < 0.08:
             continue
 
-        o_doc = nlp(o_sent)
+        o_sent_primary = matched_src_sents[top_s_indices[0]]
+        combined_o_sent = " ".join([matched_src_sents[idx] for idx in top_s_indices if sim_mat[i][idx] >= 0.08])
+        o_doc = nlp(combined_o_sent)
         o_alpha = [t for t in o_doc if t.is_alpha]
-        o_lemmas = {t.lemma_.lower(): t for t in o_alpha if not t.is_stop and len(t.text) > 3}
-        s_lemmas = {t.lemma_.lower(): t for t in s_alpha if not t.is_stop and len(t.text) > 3}
+
+        o_lemmas = {t.lemma_.lower(): t for t in o_alpha if not t.is_stop and len(t.text) > 2}
+        s_lemmas = {t.lemma_.lower(): t for t in s_alpha if not t.is_stop and len(t.text) > 2}
 
         for nk in set(s_lemmas.keys()) - set(o_lemmas.keys()):
             st_tok = s_lemmas[nk]
             for ok in set(o_lemmas.keys()) - set(s_lemmas.keys()):
                 ot_tok = o_lemmas[ok]
-                if ot_tok.pos_ in ("VERB", "ADJ") and st_tok.pos_ == "NOUN" and nk[:4] == ok[:4]:
-                    noms.append(f"«{ot_tok.text}» ({ot_tok.pos_}) → «{st_tok.text}» (NOUN)")
-                elif ot_tok.pos_ == st_tok.pos_:
-                    rel = get_wordnet_rel(ok, nk)
+                if ot_tok.pos_ in ("VERB", "ADJ") and st_tok.pos_ == "NOUN":
+                    if check_semantic_nominalization(ok, nk):
+                        noms.append(f"«{ot_tok.text}» ({ot_tok.pos_}) → «{st_tok.text}» (NOUN)")
+                elif ot_tok.pos_ == st_tok.pos_ and ot_tok.pos_ in ("NOUN", "VERB", "ADJ", "ADV"):
+                    rel = get_wordnet_rel(ok, nk, ot_tok.pos_)
                     if rel == "synonym":
-                        syns.append(f"«{ot_tok.text}» → «{st_tok.text}»")
+                        syns.append(f"«{ot_tok.text}» → «{st_tok.text}» ({ot_tok.pos_})")
                     elif rel == "generalization":
                         gens.append(f"«{ot_tok.text}» → «{st_tok.text}» (родовое)")
                     elif rel == "specification":
                         specs.append(f"«{ot_tok.text}» → «{st_tok.text}» (видовое)")
 
-        o_terms = [t.text for t in o_alpha if t.pos_ in ("NOUN", "PROPN")]
+        o_doc_prim = nlp(o_sent_primary)
+        o_alpha_prim = [t for t in o_doc_prim if t.is_alpha]
+        o_terms = [t.text for t in o_alpha_prim if t.pos_ in ("NOUN", "PROPN")]
         s_terms = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN")]
-        o_d = round(len(o_terms) / max(len(o_alpha), 1) * 100)
+        o_d = round(len(o_terms) / max(len(o_alpha_prim), 1) * 100)
         s_d = round(len(s_terms) / max(len(s_alpha), 1) * 100)
-        if abs(s_d - o_d) >= 12:
+        if abs(s_d - o_d) >= 10:
             lex_d.append(f"Плотность терминов: {o_d}% → {s_d}% ({', '.join(s_terms[:3])})")
 
         is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
         if is_ellip:
-            comps.append(f"[Эллипсис/Назывное]: «{o_sent[:50]}...» → «{s_sent}»")
-        elif len(o_alpha) - len(s_alpha) >= 6:
-            comps.append(f"[Сжатие -{len(o_alpha)-len(s_alpha)} сл.]: «{o_sent[:55]}...» → «{s_sent[:55]}...»")
+            comps.append(f"[Эллипсис/Назывное]: «{o_sent_primary[:50]}...» → «{s_sent}»")
+        elif len(o_alpha_prim) - len(s_alpha) >= 5:
+            comps.append(f"[Сжатие -{len(o_alpha_prim)-len(s_alpha)} сл.]: «{o_sent_primary[:55]}...» → «{s_sent[:55]}...»")
 
-        dropped_c = {t.text.lower() for t in o_alpha if t.text.lower() in CONNECTORS} - {t.text.lower() for t in s_alpha if t.text.lower() in CONNECTORS}
+        dropped_c = {t.text.lower() for t in o_alpha_prim if t.text.lower() in CONNECTORS} - {t.text.lower() for t in s_alpha if t.text.lower() in CONNECTORS}
         if dropped_c:
             conns.append(f"Опущен коннектор «{', '.join(dropped_c)}» в «{s_sent[:50]}...»")
 
-        dropped_h = {t.text.lower() for t in o_alpha if t.lemma_.lower() in HEDGING_WORDS} - {t.text.lower() for t in s_alpha if t.lemma_.lower() in HEDGING_WORDS}
+        dropped_h = {t.text.lower() for t in o_alpha_prim if t.lemma_.lower() in HEDGING_WORDS} - {t.text.lower() for t in s_alpha if t.lemma_.lower() in HEDGING_WORDS}
         if dropped_h:
-            dehedges.append(f"Удалена неуверенность «{', '.join(dropped_h)}»: «{o_sent[:50]}...» → «{s_sent[:50]}...»")
+            dehedges.append(f"Удалена неуверенность «{', '.join(dropped_h)}»: «{o_sent_primary[:50]}...» → «{s_sent[:50]}...»")
 
     def fmt(lst):
         uniq = list(dict.fromkeys(lst))
@@ -297,11 +332,11 @@ def build_styled_excel(df_slides, df_summary):
         ("Мультимодальные особенности", "F4CCCC", ["Описание_визуального_модуса", "Функция_визуала", "Доминанта", "Когерентность_модусов", "Пространственный_синтаксис", "Межсемиотическая_компенсация"])
     ]
 
-    thin = Side(style="thin", color="BFBFBF")
+    thin = Side(style="thin", color="808080")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     for srv in df_slides["ИИ_сервис"].unique():
-        sub_df = df_slides[df_slides["ИИ_сервис"] == srv].reset_index(drop=True)
+        sub_df = df_slides[df_slides["ИИ_сервис"] == srv].sort_values(by=["ID_презентации", "Номер_слайда"]).reset_index(drop=True)
         ws = wb.create_sheet(title=str(srv))
 
         col_idx = 1
@@ -311,49 +346,75 @@ def build_styled_excel(df_slides, df_summary):
             ws.merge_cells(start_row=1, start_column=col_idx, end_row=1, end_column=col_idx + len(cols) - 1)
             top_cell = ws.cell(row=1, column=col_idx, value=group_title)
             top_cell.fill = fill
-            top_cell.font = Font(bold=True, size=11)
+            top_cell.font = Font(name="Calibri", bold=True, size=11)
             top_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             for c_name in cols:
                 sub_cell = ws.cell(row=2, column=col_idx, value=c_name.replace("_", " "))
                 sub_cell.fill = fill
-                sub_cell.font = Font(bold=True, size=10)
+                sub_cell.font = Font(name="Calibri", bold=True, size=10)
                 sub_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 sub_cell.border = border
                 ws.cell(row=1, column=col_idx).border = border
                 ordered_cols.append(c_name)
                 col_idx += 1
 
-        ws.row_dimensions[1].height = 25
-        ws.row_dimensions[2].height = 35
+        ws.row_dimensions[1].height = 26
+        ws.row_dimensions[2].height = 38
 
         for r_idx, row in sub_df.iterrows():
             excel_row = r_idx + 3
-            ws.row_dimensions[excel_row].height = 100
+            ws.row_dimensions[excel_row].height = 105
             for c_i, col_name in enumerate(ordered_cols, start=1):
                 cell = ws.cell(row=excel_row, column=c_i)
                 cell.border = border
+                cell.font = Font(name="Calibri", size=9)
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
                 if col_name == "Скриншот_слайда":
                     img_path = os.path.join(IMG_DIR, f"{row['ID_презентации']}_{srv}_{row['Номер_слайда']}.png")
                     if os.path.exists(img_path):
                         xl_img = XLImage(img_path)
-                        xl_img.width = 160
-                        xl_img.height = 90
+                        xl_img.width = 165
+                        xl_img.height = 95
                         ws.add_image(xl_img, f"{get_column_letter(c_i)}{excel_row}")
                 else:
                     cell.value = row.get(col_name, "")
 
-        for c_i, col_name in enumerate(ordered_cols, start=1):
-            ws.column_dimensions[get_column_letter(c_i)].width = 24 if col_name == "Скриншот_слайда" else 32
+        # Вертикальное объединение ячеек (ID, Метаданные, Сервис) для каждой презентации как на скриншоте
+        if not sub_df.empty:
+            start_r = 3
+            for i in range(1, len(sub_df) + 1):
+                if i == len(sub_df) or sub_df.loc[i, "ID_презентации"] != sub_df.loc[i - 1, "ID_презентации"]:
+                    end_r = i + 2
+                    if end_r > start_r:
+                        for merge_c in (1, 2, 3):
+                            ws.merge_cells(start_row=start_r, start_column=merge_c, end_row=end_r, end_column=merge_c)
+                            m_cell = ws.cell(row=start_r, column=merge_c)
+                            m_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                    start_r = end_r + 1
 
+        for c_i, col_name in enumerate(ordered_cols, start=1):
+            col_let = get_column_letter(c_i)
+            if col_name == "Скриншот_слайда":
+                ws.column_dimensions[col_let].width = 25
+            elif col_name in ("ID_презентации", "ИИ_сервис", "Номер_слайда", "Доминанта"):
+                ws.column_dimensions[col_let].width = 16
+            else:
+                ws.column_dimensions[col_let].width = 34
+
+        ws.freeze_panes = "F3"
+
+    # Вкладка со сводной статистикой
     ws_sum = wb.create_sheet(title="Сводная_статистика")
     for c_i, col_name in enumerate(df_summary.columns, start=1):
         c = ws_sum.cell(row=1, column=c_i, value=col_name.replace("_", " "))
         c.font = Font(bold=True)
+        c.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+        c.border = border
     for r_i, row in df_summary.iterrows():
         for c_i, col_name in enumerate(df_summary.columns, start=1):
-            ws_sum.cell(row=r_i + 2, column=c_i, value=row[col_name])
+            c = ws_sum.cell(row=r_i + 2, column=c_i, value=row[col_name])
+            c.border = border
 
     out = BytesIO()
     wb.save(out)
@@ -370,9 +431,24 @@ run_btn = st.sidebar.button("🚀 Запустить анализ и сохра�
 if not st.session_state.pres_summary.empty:
     st.sidebar.success(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
 
-st.title("🎓 Цифровой анализатор мультимодальных вторичных текстов")
+# --- ВЕРХНЯЯ ПАНЕЛЬ С ЗАГОЛОВКОМ И ПОСТОЯННОЙ КНОПКОЙ СКАЧИВАНИЯ EXCEL ---
+col_title, col_dl = st.columns([3, 1.3])
+with col_title:
+    st.title("🎓 Цифровой анализатор мультимодальных вторичных текстов")
+with col_dl:
+    st.write("")
+    if not st.session_state.slides_corpus.empty:
+        excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
+        st.download_button(
+            label="📥 Скачать весь корпус в Excel (.xlsx)",
+            data=excel_bytes,
+            file_name="Корпус_диплом_Мультимодальные_трансформации.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True
+        )
 
-tab_names = ["🔬 Послайдовый разбор", "⚖️ Сравнение сервисов", "📈 Статистика и графики", "🗂️ Реестр корпуса и Excel"]
+tab_names = ["🔬 Послайдовый разбор", "⚖️ Сравнение сервисов", "📈 Статистика и графики", "🗂️ Реестр корпуса"]
 active_tab = st.radio("Разделы:", tab_names, horizontal=True, label_visibility="collapsed", key="nav_radio")
 
 if run_btn:
@@ -395,8 +471,9 @@ if run_btn:
         total_pages = len(doc_pdf)
         records, all_pres_text = [], []
 
-        vec_para = TfidfVectorizer(stop_words="english")
-        para_matrix = vec_para.fit_transform(src_paragraphs)
+        lem_paras = lemmatize_for_tfidf(src_paragraphs)
+        vec_para = TfidfVectorizer(ngram_range=(1, 2))
+        para_matrix = vec_para.fit_transform(lem_paras)
 
         for idx in range(total_pages):
             prog.progress(int((idx + 1) / total_pages * 90), text=f"Анализ слайда {idx + 1} из {total_pages}...")
@@ -407,7 +484,8 @@ if run_btn:
             pix = page.get_pixmap(dpi=95)
             pix.save(os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.png"))
 
-            s_vec = vec_para.transform([slide_text])
+            lem_sld_txt = lemmatize_for_tfidf([slide_text])[0]
+            s_vec = vec_para.transform([lem_sld_txt])
             sims = cosine_similarity(s_vec, para_matrix)[0]
             top_idx = np.argsort(sims)[::-1][:2]
             matched_src = "\n\n".join([f"[Абзац {i+1} | сходство {round(sims[i], 2)}]: {src_paragraphs[i]}" for i in top_idx])
@@ -420,12 +498,14 @@ if run_btn:
 
             omitted = []
             if matched_src_sents and slide_sents:
-                v_om = TfidfVectorizer(stop_words="english")
+                v_om = TfidfVectorizer(ngram_range=(1, 2))
                 try:
-                    m_om = v_om.fit_transform(matched_src_sents + slide_sents)
-                    sim_om = cosine_similarity(m_om[:len(matched_src_sents)], m_om[len(matched_src_sents):])
+                    l_ms = lemmatize_for_tfidf(matched_src_sents)
+                    l_ss = lemmatize_for_tfidf(slide_sents)
+                    m_om = v_om.fit_transform(l_ms + l_ss)
+                    sim_om = cosine_similarity(m_om[:len(l_ms)], m_om[len(l_ms):])
                     for r_i, ms in enumerate(matched_src_sents):
-                        if np.max(sim_om[r_i]) < 0.15:
+                        if np.max(sim_om[r_i]) < 0.08:
                             omitted.append(f"{len(omitted)+1}. «{ms}»")
                 except Exception:
                     pass
@@ -476,10 +556,12 @@ if run_btn:
         pres_conns = [t.text for t in pres_alpha if t.lemma_.lower() in CONNECTORS]
 
         if pres_sents and src_sents:
-            v_all = TfidfVectorizer(stop_words="english")
-            m_all = v_all.fit_transform(src_sents + pres_sents)
-            sim_all = cosine_similarity(m_all[:len(src_sents)], m_all[len(src_sents):])
-            completeness = round((np.sum(np.max(sim_all, axis=1) >= 0.18) / len(src_sents)) * 100, 1)
+            l_src_all = lemmatize_for_tfidf(src_sents)
+            l_prs_all = lemmatize_for_tfidf(pres_sents)
+            v_all = TfidfVectorizer(ngram_range=(1, 2))
+            m_all = v_all.fit_transform(l_src_all + l_prs_all)
+            sim_all = cosine_similarity(m_all[:len(l_src_all)], m_all[len(l_src_all):])
+            completeness = round((np.sum(np.max(sim_all, axis=1) >= 0.08) / len(src_sents)) * 100, 1)
         else:
             completeness = 0.0
 
@@ -514,6 +596,7 @@ if run_btn:
         save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
         st.session_state.selected_pair_view = f"{art_id} — {service_name}"
         prog.progress(100, text="✅ Готово! Данные сохранены.")
+        st.rerun()
 
 # --- ВКЛАДКИ ---
 if active_tab == "🔬 Послайдовый разбор":
@@ -522,12 +605,13 @@ if active_tab == "🔬 Послайдовый разбор":
     else:
         pairs = st.session_state.pres_summary.apply(lambda r: f"{r['ID_презентации']} — {r['ИИ_сервис']}", axis=1).tolist()
         def_idx = pairs.index(st.session_state.selected_pair_view) if st.session_state.selected_pair_view in pairs else len(pairs) - 1
-        sel = st.selectbox("Выберите презентацию:", pairs, index=def_idx)
+        
+        sel = st.selectbox("Выберите презентацию для просмотра:", pairs, index=def_idx, key="pres_selector_box")
         st.session_state.selected_pair_view = sel
         s_id, s_srv = sel.split(" — ")
 
         cur_sum = st.session_state.pres_summary[(st.session_state.pres_summary["ID_презентации"] == s_id) & (st.session_state.pres_summary["ИИ_сервис"] == s_srv)].iloc[0]
-        cur_sld = st.session_state.slides_corpus[(st.session_state.slides_corpus["ID_презентации"] == s_id) & (st.session_state.slides_corpus["ИИ_сервис"] == s_srv)]
+        cur_sld = st.session_state.slides_corpus[(st.session_state.slides_corpus["ID_презентации"] == s_id) & (st.session_state.slides_corpus["ИИ_сервис"] == s_srv)].sort_values("Номер_слайда")
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Сжатие текста", f"{cur_sum['Сжатие_объема_%']}%")
@@ -535,15 +619,20 @@ if active_tab == "🔬 Послайдовый разбор":
         c3.metric("Утрата Hedging", f"{cur_sum['Утрата_хеджирования_%']}%")
         c4.metric("Утрата коннекторов", f"{cur_sum['Утрата_коннекторов_%']}%")
 
-        for _, r in cur_sld.iterrows():
-            with st.expander(f"Слайд {r['Номер_слайда']} | Доминанта: {r['Доминанта']}", expanded=True):
+        # Жесткая привязка контейнера к выбранной паре (s_id + s_srv), чтобы слайды не залипали при переключении!
+        with st.container():
+            for _, r in cur_sld.iterrows():
+                s_num = int(r["Номер_слайда"])
+                st.markdown(f"#### Слайд {s_num} (`{s_id}` — `{s_srv}`) | Доминанта: {r['Доминанта']}")
                 col_i, col_t = st.columns([1, 3])
                 with col_i:
-                    img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{r['Номер_слайда']}.png")
+                    img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{s_num}.png")
                     if os.path.exists(img_p):
-                        st.image(img_p, caption=f"Слайд {r['Номер_слайда']}", use_container_width=True)
+                        st.image(img_p, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                 with col_t:
-                    st.dataframe(pd.DataFrame([r]).drop(columns=["Скриншот_слайда"]).T.rename(columns={0: "Выявленные трансформации"}), use_container_width=True)
+                    df_disp = pd.DataFrame([r]).drop(columns=["Скриншот_слайда"]).T.rename(columns={0: "Выявленные трансформации"})
+                    st.dataframe(df_disp, use_container_width=True)
+                st.divider()
 
 elif active_tab == "⚖️ Сравнение сервисов":
     if st.session_state.pres_summary.empty:
@@ -554,7 +643,7 @@ elif active_tab == "⚖️ Сравнение сервисов":
         if not paired:
             st.warning("Загрузите вторую презентацию с тем же ID статьи для сравнения.")
         else:
-            c_art = st.selectbox("Статья:", paired)
+            c_art = st.selectbox("Статья:", paired, key="comp_art_select")
             c_df = st.session_state.pres_summary[st.session_state.pres_summary["ID_презентации"] == c_art]
             st.dataframe(c_df.set_index("ИИ_сервис").T, use_container_width=True)
             melted = c_df.melt(id_vars=["ИИ_сервис"], value_vars=["Сжатие_объема_%", "Сохранение_смысла_%", "Утрата_хеджирования_%", "Утрата_коннекторов_%"], var_name="Метрика", value_name="Процент")
@@ -581,10 +670,11 @@ elif active_tab == "📈 Статистика и графики":
                 freq_rows.append({"Сервис": srv, "Трансформация": col.replace("_", " "), "Доля_слайдов_%": round(cnt_d / max(len(sub), 1) * 100, 1)})
         st.plotly_chart(px.bar(pd.DataFrame(freq_rows), x="Доля_слайдов_%", y="Трансформация", color="Сервис", barmode="group", orientation="h"), use_container_width=True)
 
-elif active_tab == "🗂️ Реестр корпуса и Excel":
+elif active_tab == "🗂️ Реестр корпуса":
     if st.session_state.pres_summary.empty:
         st.info("Реестр пуст.")
     else:
+        st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
         for idx, row in st.session_state.pres_summary.iterrows():
             pair_key = f"{row['ID_презентации']} — {row['ИИ_сервис']}"
             with st.container(border=True):
@@ -595,7 +685,7 @@ elif active_tab == "🗂️ Реестр корпуса и Excel":
                 with c2:
                     if st.button("👁️ Открыть", key=f"op_{idx}", use_container_width=True):
                         st.session_state.selected_pair_view = pair_key
-                        st.session_state.nav_radio = "🔬 Послайдовый разбор"
+                        st.session_state.jump_to_tab = "🔬 Послайдовый разбор"
                         st.rerun()
                 with c3:
                     if st.button("✏️ Изменить", key=f"ed_{idx}", use_container_width=True):
@@ -622,13 +712,3 @@ elif active_tab == "🗂️ Реестр корпуса и Excel":
                             save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
                             st.session_state.edit_target = None
                             st.rerun()
-
-        st.divider()
-        excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
-        st.download_button(
-            label="📥 Скачать оформленный Excel-корпус (.xlsx)",
-            data=excel_bytes,
-            file_name="Корпус_диплом_Мультимодальные_трансформации.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary"
-        )
