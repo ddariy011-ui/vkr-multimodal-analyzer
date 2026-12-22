@@ -24,60 +24,31 @@ from openpyxl.utils import get_column_letter
 
 st.set_page_config(page_title="Multimodal Discourse Analyzer", layout="wide", page_icon="🎓")
 
-# --- КАСТОМНЫЙ CSS ДЛЯ КОМПАКТНОГО ЗАГОЛОВКА И ПРЯМОУГОЛЬНЫХ КНОПОК НАВИГАЦИИ ---
+# --- СТИЛЬ ИНТЕРФЕЙСА: КОМПАКТНЫЙ ЗАГОЛОВОК И ПРЯМОУГОЛЬНЫЕ КНОПКИ ---
 st.markdown("""
 <style>
-    /* Поднимаем контент выше, убирая лишний отступ сверху */
     .block-container {
-        padding-top: 1.5rem !important;
+        padding-top: 3.2rem !important;
         padding-bottom: 2rem !important;
     }
-    /* Аккуратный компактный заголовок */
-    .custom-title {
-        font-size: 1.65rem;
+    .app-header {
+        font-size: 1.5rem;
         font-weight: 700;
         color: #1E293B;
-        margin-top: 0;
-        margin-bottom: 0.8rem;
-        line-height: 1.2;
+        margin-bottom: 0.75rem;
+        line-height: 1.25;
     }
-    /* Превращаем radio-кнопки в стильные прямоугольные кнопки */
-    div[role="radiogroup"] {
-        display: flex;
-        flex-direction: row;
-        gap: 10px;
-        margin-bottom: 1.2rem;
-    }
-    div[role="radiogroup"] > label {
-        background-color: #E2E8F0; /* Чуть темнее белого фона */
-        border: 1px solid #CBD5E1;
-        border-radius: 8px;
-        padding: 8px 18px;
-        cursor: pointer;
-        transition: all 0.2s ease;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.04);
-    }
-    div[role="radiogroup"] > label:hover {
-        background-color: #CBD5E1;
-        border-color: #94A3B8;
-    }
-    /* Прячем стандартный кружок radio-кнопки */
-    div[role="radiogroup"] > label > div:first-child {
-        display: none !important;
-    }
-    /* Текст внутри кнопок */
-    div[role="radiogroup"] > label p {
-        font-size: 0.95rem !important;
+    div[data-testid="stHorizontalBlock"] button[kind="secondary"] {
+        background-color: #E2E8F0 !important;
+        color: #0F172A !important;
+        border: 1px solid #CBD5E1 !important;
+        border-radius: 8px !important;
         font-weight: 600 !important;
-        color: #1E293B !important;
-        margin: 0 !important;
+        padding: 0.5rem 0.75rem !important;
     }
-    /* Выделение активной (выбранной) вкладки */
-    div[role="radiogroup"] > label[data-checked="true"],
-    div[role="radiogroup"] > label:has(input:checked) {
+    div[data-testid="stHorizontalBlock"] button[kind="secondary"]:hover {
         background-color: #CBD5E1 !important;
-        border: 2px solid #475569 !important;
-        box-shadow: inset 0 1px 3px rgba(0,0,0,0.1);
+        border-color: #94A3B8 !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -107,21 +78,21 @@ if "db_loaded" not in st.session_state:
     st.session_state.pres_summary = db["summary"]
     st.session_state.db_loaded = True
 
+if "active_tab" not in st.session_state:
+    st.session_state.active_tab = "🔬 Послайдовый разбор"
 if "selected_pair_view" not in st.session_state:
     st.session_state.selected_pair_view = None
 if "edit_target" not in st.session_state:
     st.session_state.edit_target = None
 
-# Безопасное переключение вкладки до отрисовки виджета
-if "jump_to_tab" in st.session_state and st.session_state.jump_to_tab:
-    st.session_state.nav_radio = st.session_state.jump_to_tab
-    st.session_state.jump_to_tab = None
-
 @st.cache_resource
 def load_nlp():
     nltk.download("wordnet", quiet=True)
     nltk.download("omw-1.4", quiet=True)
+    nltk.download("vader_lexicon", quiet=True)
     from nltk.corpus import wordnet as wn
+    from nltk.sentiment.vader import SentimentIntensityAnalyzer
+    sia = SentimentIntensityAnalyzer()
 
     model_dir = "/tmp/en_core_web_sm-3.8.0/en_core_web_sm/en_core_web_sm-3.8.0"
     if not os.path.exists(model_dir):
@@ -132,30 +103,16 @@ def load_nlp():
         with zipfile.ZipFile(whl_path, "r") as z:
             z.extractall("/tmp/en_core_web_sm-3.8.0")
     nlp = spacy.load(model_dir)
-    return nlp, wn
+    return nlp, wn, sia
 
-with st.spinner("Загрузка лингвистических модулей (spaCy + WordNet)..."):
-    nlp, wn = load_nlp()
+with st.spinner("Загрузка лингвистических модулей (spaCy + WordNet + VADER)..."):
+    nlp, wn, sia = load_nlp()
 
-HEDGING_WORDS = {
-    "might", "may", "could", "would", "suggest", "suggests", "suggested", "appear", "appears",
-    "likely", "unlikely", "possibly", "perhaps", "presumably", "indicate", "indicates", "indicated",
-    "hypothesis", "hypothesize", "estimate", "estimated", "potential", "potentially", "seem", "seems",
-    "apparently", "arguably", "roughly", "approximately", "around", "nearly", "almost"
-}
-CONNECTORS = {
-    "however", "therefore", "consequently", "moreover", "furthermore", "whereas", "although",
-    "nevertheless", "nonetheless", "thus", "hence", "besides", "meanwhile", "conversely", "instead",
-    "because", "since", "while", "despite", "yet", "so", "accordingly"
-}
-GENRE_CLICHES = [
-    r"key takeaways?", r"call to action", r"next steps?", r"welcome to", r"thank you for your attention",
-    r"in conclusion", r"summary", r"overview", r"introduction", r"спасибо за внимание"
-]
-INTENSIFIERS = {
-    "crucial", "profound", "groundbreaking", "urgent", "astonishing", "dramatic", "drastically",
-    "fundamental", "fundamentally", "massive", "vast", "critical", "vital", "unprecedented", "escalating",
-    "severe", "serious", "major", "primary", "significant", "resilient"
+# Базовые лексические маркеры эпистемической неуверенности (дополняют автоматический поиск всех модальных глаголов tag_ == "MD")
+EPISTEMIC_LEMMAS = {
+    "suggest", "appear", "seem", "likely", "unlikely", "possibly", "perhaps", "presumably",
+    "indicate", "hypothesis", "hypothesize", "estimate", "potential", "potentially",
+    "apparently", "arguably", "roughly", "approximately", "around", "nearly", "almost", "tend", "speculate"
 }
 
 def extract_source_text(uploaded_file):
@@ -214,6 +171,20 @@ def check_semantic_nominalization(verb_or_adj_lemma, noun_lemma):
                     return True
     return False
 
+def is_epistemic_token(tok):
+    """Универсальный детектор эпистемической модальности: все модальные глаголы (MD) + маркеры неуверенности"""
+    return tok.tag_ == "MD" or tok.lemma_.lower() in EPISTEMIC_LEMMAS
+
+def extract_discourse_connectors(doc):
+    """Универсальный синтаксический детектор коннекторов: все подчинительные/сочинительные союзы и вводные наречия"""
+    conns = set()
+    for i, t in enumerate(doc):
+        if t.pos_ in ("SCONJ", "CCONJ") and t.lower_ not in ("and", "or", "both", "either"):
+            conns.add(t.lower_)
+        elif t.dep_ == "advmod" and i == 0 and t.is_alpha:
+            conns.add(t.lower_)
+    return conns
+
 def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower, src_nums):
     if not matched_src_sents or not slide_sents:
         return {}
@@ -238,19 +209,29 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if len(s_alpha) < 2:
             continue
 
-        for c in GENRE_CLICHES:
-            if re.search(c, s_sent, re.IGNORECASE):
-                genres.append(f"Презентационное клише: «{s_sent}»")
+        # 1. Универсальный детектор жанровой интерференции и оценочности (без закрытых списков!)
+        # а) Побудительный императив в начале фразы
+        if s_alpha[0].pos_ == "VERB" and s_alpha[0].tag_ == "VB":
+            genres.append(f"Побудительный императив (призыв): «{s_sent}»")
+        # б) Метатекстовые формулы слайда (короткие назывные заголовки без сказуемого, отсутствующие в статье)
+        is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
+        if is_ellip and len(s_alpha) <= 4 and s_sent.lower() not in full_src_lower:
+            genres.append(f"Презентационный метазаголовок / рубрикатор: «{s_sent}»")
+        # в) Диалогизация (обращение к аудитории) и оценочная лексика по словарю VADER (7500+ слов)
         for t in s_alpha:
-            if t.lemma_.lower() in INTENSIFIERS and t.lemma_.lower() not in full_src_lower:
-                genres.append(f"Добавлен оценочный интенсификатор «{t.text}» в «{s_sent[:55]}...»")
+            if t.lower_ in ("you", "your", "yours", "let's", "welcome") and t.lower_ not in full_src_lower:
+                genres.append(f"Диалогизация / обращение к аудитории («{t.text}») в «{s_sent[:55]}...»")
+            vader_score = sia.lexicon.get(t.lemma_.lower(), 0.0)
+            if abs(vader_score) >= 1.8 and t.lemma_.lower() not in full_src_lower and t.pos_ in ("ADJ", "ADV", "VERB", "NOUN"):
+                genres.append(f"Добавлена оценочная лексика «{t.text}» (индекс окраски: {vader_score}) в «{s_sent[:50]}...»")
 
         top_s_indices = np.argsort(sim_mat[i])[::-1][:2] if sim_mat.shape[1] > 0 else []
         best_sim = sim_mat[i][top_s_indices[0]] if len(top_s_indices) > 0 else 0.0
 
+        # 2. Детекция галлюцинаций / добавлений
         sld_nums = set(re.findall(r"\b\d+(?:[\.,]\d+)?\b", s_sent)) - src_nums
         new_nouns = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN") and len(t.text) > 4 and t.lemma_.lower() not in full_src_lower]
-        if best_sim < 0.06 and len(s_alpha) >= 5 and not any(re.search(c, s_sent, re.IGNORECASE) for c in GENRE_CLICHES):
+        if best_sim < 0.06 and len(s_alpha) >= 5:
             reason = f"новые цифры: {sld_nums}" if sld_nums else f"новые понятия: {', '.join(new_nouns[:3])}"
             halls.append(f"Неподтвержденный тезис ({reason}): «{s_sent}»")
 
@@ -281,6 +262,7 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
                     elif rel == "specification":
                         specs.append(f"«{ot_tok.text}» → «{st_tok.text}» (видовое)")
 
+        # 3. Изменение терминологической плотности
         o_doc_prim = nlp(o_sent_primary)
         o_alpha_prim = [t for t in o_doc_prim if t.is_alpha]
         o_terms = [t.text for t in o_alpha_prim if t.pos_ in ("NOUN", "PROPN")]
@@ -290,19 +272,21 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if abs(s_d - o_d) >= 10:
             lex_d.append(f"Плотность терминов: {o_d}% → {s_d}% ({', '.join(s_terms[:3])})")
 
-        is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
+        # 4. Синтаксическая компрессия и сегментация
         if is_ellip:
             comps.append(f"[Эллипсис/Назывное]: «{o_sent_primary[:50]}...» → «{s_sent}»")
         elif len(o_alpha_prim) - len(s_alpha) >= 5:
             comps.append(f"[Сжатие -{len(o_alpha_prim)-len(s_alpha)} сл.]: «{o_sent_primary[:55]}...» → «{s_sent[:55]}...»")
 
-        dropped_c = {t.text.lower() for t in o_alpha_prim if t.text.lower() in CONNECTORS} - {t.text.lower() for t in s_alpha if t.text.lower() in CONNECTORS}
+        # 5. Синтаксическая утрата дискурсивных коннекторов
+        dropped_c = extract_discourse_connectors(o_doc_prim) - extract_discourse_connectors(s_doc)
         if dropped_c:
             conns.append(f"Опущен коннектор «{', '.join(dropped_c)}» в «{s_sent[:50]}...»")
 
-        dropped_h = {t.text.lower() for t in o_alpha_prim if t.lemma_.lower() in HEDGING_WORDS} - {t.text.lower() for t in s_alpha if t.lemma_.lower() in HEDGING_WORDS}
+        # 6. Грамматическое де-хеджирование
+        dropped_h = {t.lower_ for t in o_alpha_prim if is_epistemic_token(t)} - {t.lower_ for t in s_alpha if is_epistemic_token(t)}
         if dropped_h:
-            dehedges.append(f"Удалена неуверенность «{', '.join(dropped_h)}»: «{o_sent_primary[:50]}...» → «{s_sent[:50]}...»")
+            dehedges.append(f"Утрата модальности/неуверенности «{', '.join(dropped_h)}»: «{o_sent_primary[:50]}...» → «{s_sent[:50]}...»")
 
     def fmt(lst):
         uniq = list(dict.fromkeys(lst))
@@ -488,11 +472,19 @@ run_btn = st.sidebar.button("🚀 Запустить анализ и сохра�
 if not st.session_state.pres_summary.empty:
     st.sidebar.success(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
 
-# --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ НАВИГАЦИИ ---
-st.markdown('<div class="custom-title">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
+# --- КОМПАКТНЫЙ ЗАГОЛОВОК И НАСТОЯЩИЕ КНОПКИ ВКЛАДОК ---
+st.markdown('<div class="app-header">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
 
 tab_names = ["🔬 Послайдовый разбор", "⚖️ Сравнение сервисов", "📈 Статистика и графики", "🗂️ Реестр корпуса"]
-active_tab = st.radio("Разделы:", tab_names, horizontal=True, label_visibility="collapsed", key="nav_radio")
+nav_cols = st.columns(len(tab_names))
+for i, t_name in enumerate(tab_names):
+    with nav_cols[i]:
+        is_active = (st.session_state.active_tab == t_name)
+        if st.button(t_name, key=f"nav_btn_{i}", type="primary" if is_active else "secondary", use_container_width=True):
+            st.session_state.active_tab = t_name
+            st.rerun()
+
+st.markdown("---")
 
 if run_btn:
     if not source_file or not pdf_file:
@@ -507,8 +499,8 @@ if run_btn:
         src_doc = nlp(source_text)
         src_alpha = [t for t in src_doc if t.is_alpha]
         src_mtld = round(LexicalRichness(source_text).mtld(), 2) if len(src_alpha) > 15 else 0.0
-        src_hedges = [t.text for t in src_alpha if t.lemma_.lower() in HEDGING_WORDS]
-        src_conns = [t.text for t in src_alpha if t.lemma_.lower() in CONNECTORS]
+        src_hedges = [t.text for t in src_alpha if is_epistemic_token(t)]
+        src_conns = extract_discourse_connectors(src_doc)
 
         doc_pdf = fitz.open(stream=pdf_file.read(), filetype="pdf")
         total_pages = len(doc_pdf)
@@ -595,8 +587,8 @@ if run_btn:
 
         comp_pct = round((1 - len(pres_alpha) / max(len(src_alpha), 1)) * 100, 1)
         pres_mtld = round(LexicalRichness(full_pres).mtld(), 2) if len(pres_alpha) > 15 else 0.0
-        pres_hedges = [t.text for t in pres_alpha if t.lemma_.lower() in HEDGING_WORDS]
-        pres_conns = [t.text for t in pres_alpha if t.lemma_.lower() in CONNECTORS]
+        pres_hedges = [t.text for t in pres_alpha if is_epistemic_token(t)]
+        pres_conns = extract_discourse_connectors(pres_doc)
 
         if pres_sents and src_sents:
             l_src_all = lemmatize_for_tfidf(src_sents)
@@ -638,10 +630,13 @@ if run_btn:
 
         save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
         st.session_state.selected_pair_view = f"{art_id} — {service_name}"
+        st.session_state.active_tab = "🔬 Послайдовый разбор"
         prog.progress(100, text="✅ Готово! Данные сохранены.")
         st.rerun()
 
-# --- ВКЛАДКИ ---
+# --- СОДЕРЖИМОЕ ВЫБРАННОЙ ВКЛАДКИ ---
+active_tab = st.session_state.active_tab
+
 if active_tab == "🔬 Послайдовый разбор":
     if st.session_state.slides_corpus.empty:
         st.info("👈 Загрузите статью и PDF-презентацию в меню слева.")
@@ -713,13 +708,11 @@ elif active_tab == "📈 Статистика и графики":
         st.plotly_chart(px.bar(pd.DataFrame(freq_rows), x="Доля_слайдов_%", y="Трансформация", color="Сервис", barmode="group", orientation="h"), use_container_width=True)
 
 elif active_tab == "🗂️ Реестр корпуса":
-    if st.session_state.pres_summary.empty:
-        st.info("Реестр пуст.")
-    else:
-        col_r1, col_r2 = st.columns([3, 1.5])
-        with col_r1:
-            st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
-        with col_r2:
+    col_r1, col_r2 = st.columns([3, 1.5])
+    with col_r1:
+        st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
+    with col_r2:
+        if not st.session_state.slides_corpus.empty:
             excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
             st.download_button(
                 label="📥 Скачать весь корпус в Excel (.xlsx)",
@@ -730,6 +723,32 @@ elif active_tab == "🗂️ Реестр корпуса":
                 use_container_width=True
             )
 
+    with st.expander("📤 Восстановить ранее сохраненный корпус из Excel (.xlsx)", expanded=st.session_state.pres_summary.empty):
+        restored_xlsx = st.file_uploader("Выберите ваш файл Корпус_диплом_Мультимодальные_трансформации.xlsx", type=["xlsx"], key="restore_uploader")
+        if restored_xlsx and st.button("🔄 Загрузить данные в реестр"):
+            xl = pd.ExcelFile(restored_xlsx)
+            restored_slides = []
+            for sheet in ["Gamma", "Presentacium"]:
+                if sheet in xl.sheet_names:
+                    df_sh = pd.read_excel(xl, sheet_name=sheet, header=1)
+                    df_sh.columns = [str(c).strip().replace(" ", "_") for c in df_sh.columns]
+                    for col_f in ["ID_презентации", "Метаданные_статьи", "ИИ_сервис"]:
+                        if col_f in df_sh.columns:
+                            df_sh[col_f] = df_sh[col_f].ffill()
+                    restored_slides.append(df_sh)
+            if restored_slides:
+                st.session_state.slides_corpus = pd.concat(restored_slides, ignore_index=True)
+            if "Сводная_статистика" in xl.sheet_names:
+                df_sm = pd.read_excel(xl, sheet_name="Сводная_статистика")
+                df_sm.columns = [str(c).strip().replace(" ", "_") for c in df_sm.columns]
+                st.session_state.pres_summary = df_sm
+            save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
+            st.success("✅ Корпус успешно восстановлен!")
+            st.rerun()
+
+    if st.session_state.pres_summary.empty:
+        st.info("Реестр пока пуст. Загрузите статью слева или восстановите корпус из Excel выше.")
+    else:
         for idx, row in st.session_state.pres_summary.iterrows():
             pair_key = f"{row['ID_презентации']} — {row['ИИ_сервис']}"
             with st.container(border=True):
@@ -740,7 +759,7 @@ elif active_tab == "🗂️ Реестр корпуса":
                 with c2:
                     if st.button("👁️ Открыть", key=f"op_{idx}", use_container_width=True):
                         st.session_state.selected_pair_view = pair_key
-                        st.session_state.jump_to_tab = "🔬 Послайдовый разбор"
+                        st.session_state.active_tab = "🔬 Послайдовый разбор"
                         st.rerun()
                 with c3:
                     if st.button("✏️ Изменить", key=f"ed_{idx}", use_container_width=True):
