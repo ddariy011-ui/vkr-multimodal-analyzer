@@ -10,4 +10,3 @@ numpy
 openpyxl
 pillow
 plotly
-en-core-web-sm @ https://github.com
