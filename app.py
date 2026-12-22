@@ -6,6 +6,8 @@ import nltk
 import re
 import os
 import pickle
+import urllib.request
+import zipfile
 import pandas as pd
 import numpy as np
 import plotly.express as px
@@ -57,7 +59,16 @@ def load_nlp():
     nltk.download("wordnet", quiet=True)
     nltk.download("omw-1.4", quiet=True)
     from nltk.corpus import wordnet as wn
-        nlp = spacy.load("en_core_web_sm")
+
+    model_dir = "/tmp/en_core_web_sm-3.8.0/en_core_web_sm/en_core_web_sm-3.8.0"
+    if not os.path.exists(model_dir):
+        host = "https://" + "github.com"
+        path = "/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
+        whl_path = "/tmp/en_model.whl"
+        urllib.request.urlretrieve(host + path, whl_path)
+        with zipfile.ZipFile(whl_path, "r") as z:
+            z.extractall("/tmp/en_core_web_sm-3.8.0")
+    nlp = spacy.load(model_dir)
     return nlp, wn
 
 with st.spinner("Инициализация лингвистических модулей (spaCy + WordNet)..."):
@@ -139,7 +150,6 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if len(s_alpha) < 2:
             continue
 
-        # Проверка жанровых клише и оценочности (только реальные вхождения из текста слайда)
         for c in GENRE_CLICHES:
             if re.search(c, s_sent, re.IGNORECASE):
                 genres.append(f"Презентационное клише: «{s_sent}»")
@@ -151,7 +161,6 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         best_sim = sim_mat[i][best_idx] if sim_mat.shape[1] > 0 else 0.0
         o_sent = matched_src_sents[best_idx]
 
-        # Детекция галлюцинаций / добавлений
         sld_nums = set(re.findall(r"\b\d+(?:[\.,]\d+)?\b", s_sent)) - src_nums
         new_nouns = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN") and len(t.text) > 4 and t.lemma_.lower() not in full_src_lower]
         if best_sim < 0.12 and len(s_alpha) >= 5 and not any(re.search(c, s_sent, re.IGNORECASE) for c in GENRE_CLICHES):
@@ -181,7 +190,6 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
                     elif rel == "specification":
                         specs.append(f"«{ot_tok.text}» → «{st_tok.text}» (видовое)")
 
-        # Плотность терминов
         o_terms = [t.text for t in o_alpha if t.pos_ in ("NOUN", "PROPN")]
         s_terms = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN")]
         o_d = round(len(o_terms) / max(len(o_alpha), 1) * 100)
@@ -189,19 +197,16 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if abs(s_d - o_d) >= 12:
             lex_d.append(f"Плотность терминов: {o_d}% → {s_d}% ({', '.join(s_terms[:3])})")
 
-        # Компрессия и эллипсис
         is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
         if is_ellip:
             comps.append(f"[Эллипсис/Назывное]: «{o_sent[:50]}...» → «{s_sent}»")
         elif len(o_alpha) - len(s_alpha) >= 6:
             comps.append(f"[Сжатие -{len(o_alpha)-len(s_alpha)} сл.]: «{o_sent[:55]}...» → «{s_sent[:55]}...»")
 
-        # Утрата коннекторов
         dropped_c = {t.text.lower() for t in o_alpha if t.text.lower() in CONNECTORS} - {t.text.lower() for t in s_alpha if t.text.lower() in CONNECTORS}
         if dropped_c:
             conns.append(f"Опущен коннектор «{', '.join(dropped_c)}» в «{s_sent[:50]}...»")
 
-        # Де-хеджирование
         dropped_h = {t.text.lower() for t in o_alpha if t.lemma_.lower() in HEDGING_WORDS} - {t.text.lower() for t in s_alpha if t.lemma_.lower() in HEDGING_WORDS}
         if dropped_h:
             dehedges.append(f"Удалена неуверенность «{', '.join(dropped_h)}»: «{o_sent[:50]}...» → «{s_sent[:50]}...»")
