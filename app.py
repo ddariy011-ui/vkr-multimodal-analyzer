@@ -57,6 +57,18 @@ def load_nlp():
     nltk.download("wordnet", quiet=True)
     nltk.download("omw-1.4", quiet=True)
     from nltk.corpus import wordnet as wn
+    try:
+        nlp = spacy.load("en_core_web_sm")
+    except OSError:
+        from spacy.cli import download
+        download("en_core_web_sm")
+        nlp = spacy.load("en_core_web_sm")
+    return nlp, wn
+
+def load_nlp():
+    nltk.download("wordnet", quiet=True)
+    nltk.download("omw-1.4", quiet=True)
+    from nltk.corpus import wordnet as wn
     nlp = spacy.load("en_core_web_sm")
     return nlp, wn
 
