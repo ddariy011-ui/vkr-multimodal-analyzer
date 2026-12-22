@@ -28,15 +28,16 @@ st.set_page_config(page_title="Multimodal Discourse Analyzer", layout="wide", pa
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 3.2rem !important;
+        padding-top: 4.2rem !important;
         padding-bottom: 2rem !important;
     }
     .app-header {
-        font-size: 1.5rem;
+        font-size: 1.45rem;
         font-weight: 700;
         color: #1E293B;
-        margin-bottom: 0.75rem;
-        line-height: 1.25;
+        margin-top: 0.2rem;
+        margin-bottom: 0.85rem;
+        line-height: 1.3;
     }
     div[data-testid="stHorizontalBlock"] button[kind="secondary"] {
         background-color: #E2E8F0 !important;
@@ -44,7 +45,7 @@ st.markdown("""
         border: 1px solid #CBD5E1 !important;
         border-radius: 8px !important;
         font-weight: 600 !important;
-        padding: 0.5rem 0.75rem !important;
+        padding: 0.45rem 0.6rem !important;
     }
     div[data-testid="stHorizontalBlock"] button[kind="secondary"]:hover {
         background-color: #CBD5E1 !important;
@@ -62,7 +63,14 @@ def load_db():
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "rb") as f:
-                return pickle.load(f)
+                data = pickle.load(f)
+                s_df = data.get("slides", pd.DataFrame())
+                m_df = data.get("summary", pd.DataFrame())
+                if not s_df.empty and ("ID_презентации" not in s_df.columns or "ИИ_сервис" not in s_df.columns):
+                    return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
+                if not m_df.empty and ("ID_презентации" not in m_df.columns or "ИИ_сервис" not in m_df.columns):
+                    return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
+                return {"slides": s_df, "summary": m_df}
         except Exception:
             pass
     return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
@@ -79,7 +87,7 @@ if "db_loaded" not in st.session_state:
     st.session_state.db_loaded = True
 
 if "active_tab" not in st.session_state:
-    st.session_state.active_tab = "🔬 Послайдовый разбор"
+    st.session_state.active_tab = "🔬 Разбор слайдов"
 if "selected_pair_view" not in st.session_state:
     st.session_state.selected_pair_view = None
 if "edit_target" not in st.session_state:
@@ -108,7 +116,6 @@ def load_nlp():
 with st.spinner("Загрузка лингвистических модулей (spaCy + WordNet + VADER)..."):
     nlp, wn, sia = load_nlp()
 
-# Базовые лексические маркеры эпистемической неуверенности (дополняют автоматический поиск всех модальных глаголов tag_ == "MD")
 EPISTEMIC_LEMMAS = {
     "suggest", "appear", "seem", "likely", "unlikely", "possibly", "perhaps", "presumably",
     "indicate", "hypothesis", "hypothesize", "estimate", "potential", "potentially",
@@ -172,11 +179,9 @@ def check_semantic_nominalization(verb_or_adj_lemma, noun_lemma):
     return False
 
 def is_epistemic_token(tok):
-    """Универсальный детектор эпистемической модальности: все модальные глаголы (MD) + маркеры неуверенности"""
     return tok.tag_ == "MD" or tok.lemma_.lower() in EPISTEMIC_LEMMAS
 
 def extract_discourse_connectors(doc):
-    """Универсальный синтаксический детектор коннекторов: все подчинительные/сочинительные союзы и вводные наречия"""
     conns = set()
     for i, t in enumerate(doc):
         if t.pos_ in ("SCONJ", "CCONJ") and t.lower_ not in ("and", "or", "both", "either"):
@@ -209,15 +214,11 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if len(s_alpha) < 2:
             continue
 
-        # 1. Универсальный детектор жанровой интерференции и оценочности (без закрытых списков!)
-        # а) Побудительный императив в начале фразы
         if s_alpha[0].pos_ == "VERB" and s_alpha[0].tag_ == "VB":
             genres.append(f"Побудительный императив (призыв): «{s_sent}»")
-        # б) Метатекстовые формулы слайда (короткие назывные заголовки без сказуемого, отсутствующие в статье)
         is_ellip = not any(t.pos_ in ("VERB", "AUX") for t in s_doc)
         if is_ellip and len(s_alpha) <= 4 and s_sent.lower() not in full_src_lower:
             genres.append(f"Презентационный метазаголовок / рубрикатор: «{s_sent}»")
-        # в) Диалогизация (обращение к аудитории) и оценочная лексика по словарю VADER (7500+ слов)
         for t in s_alpha:
             if t.lower_ in ("you", "your", "yours", "let's", "welcome") and t.lower_ not in full_src_lower:
                 genres.append(f"Диалогизация / обращение к аудитории («{t.text}») в «{s_sent[:55]}...»")
@@ -228,7 +229,6 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         top_s_indices = np.argsort(sim_mat[i])[::-1][:2] if sim_mat.shape[1] > 0 else []
         best_sim = sim_mat[i][top_s_indices[0]] if len(top_s_indices) > 0 else 0.0
 
-        # 2. Детекция галлюцинаций / добавлений
         sld_nums = set(re.findall(r"\b\d+(?:[\.,]\d+)?\b", s_sent)) - src_nums
         new_nouns = [t.text for t in s_alpha if t.pos_ in ("NOUN", "PROPN") and len(t.text) > 4 and t.lemma_.lower() not in full_src_lower]
         if best_sim < 0.06 and len(s_alpha) >= 5:
@@ -262,7 +262,6 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
                     elif rel == "specification":
                         specs.append(f"«{ot_tok.text}» → «{st_tok.text}» (видовое)")
 
-        # 3. Изменение терминологической плотности
         o_doc_prim = nlp(o_sent_primary)
         o_alpha_prim = [t for t in o_doc_prim if t.is_alpha]
         o_terms = [t.text for t in o_alpha_prim if t.pos_ in ("NOUN", "PROPN")]
@@ -272,18 +271,15 @@ def analyze_slide_transformations(matched_src_sents, slide_sents, full_src_lower
         if abs(s_d - o_d) >= 10:
             lex_d.append(f"Плотность терминов: {o_d}% → {s_d}% ({', '.join(s_terms[:3])})")
 
-        # 4. Синтаксическая компрессия и сегментация
         if is_ellip:
             comps.append(f"[Эллипсис/Назывное]: «{o_sent_primary[:50]}...» → «{s_sent}»")
         elif len(o_alpha_prim) - len(s_alpha) >= 5:
             comps.append(f"[Сжатие -{len(o_alpha_prim)-len(s_alpha)} сл.]: «{o_sent_primary[:55]}...» → «{s_sent[:55]}...»")
 
-        # 5. Синтаксическая утрата дискурсивных коннекторов
         dropped_c = extract_discourse_connectors(o_doc_prim) - extract_discourse_connectors(s_doc)
         if dropped_c:
             conns.append(f"Опущен коннектор «{', '.join(dropped_c)}» в «{s_sent[:50]}...»")
 
-        # 6. Грамматическое де-хеджирование
         dropped_h = {t.lower_ for t in o_alpha_prim if is_epistemic_token(t)} - {t.lower_ for t in s_alpha if is_epistemic_token(t)}
         if dropped_h:
             dehedges.append(f"Утрата модальности/неуверенности «{', '.join(dropped_h)}»: «{o_sent_primary[:50]}...» → «{s_sent[:50]}...»")
@@ -422,7 +418,6 @@ def build_styled_excel(df_slides, df_summary):
                 else:
                     cell.value = row.get(col_name, "")
 
-        # Вертикальное объединение ячеек (ID, Метаданные, Сервис) для каждой презентации
         if not sub_df.empty:
             start_r = 3
             for i in range(1, len(sub_df) + 1):
@@ -469,13 +464,16 @@ source_file = st.sidebar.file_uploader("1. Исходная статья (.txt, 
 pdf_file = st.sidebar.file_uploader("2. Презентация (.pdf)", type=["pdf"])
 run_btn = st.sidebar.button("🚀 Запустить анализ и сохранить", type="primary", use_container_width=True)
 
-if not st.session_state.pres_summary.empty:
+if not st.session_state.pres_summary.empty and "ID_презентации" in st.session_state.pres_summary.columns:
     st.sidebar.success(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
 
 # --- КОМПАКТНЫЙ ЗАГОЛОВОК И НАСТОЯЩИЕ КНОПКИ ВКЛАДОК ---
 st.markdown('<div class="app-header">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
 
-tab_names = ["🔬 Послайдовый разбор", "⚖️ Сравнение сервисов", "📈 Статистика и графики", "🗂️ Реестр корпуса"]
+tab_names = ["🔬 Разбор слайдов", "⚖️ Сравнение", "📈 Статистика", "🗂️ Реестр корпуса"]
+if st.session_state.active_tab not in tab_names:
+    st.session_state.active_tab = tab_names[0]
+
 nav_cols = st.columns(len(tab_names))
 for i, t_name in enumerate(tab_names):
     with nav_cols[i]:
@@ -616,29 +614,33 @@ if run_btn:
         df_new = pd.DataFrame(records)
         df_sum_new = pd.DataFrame([sum_row])
 
-        if not st.session_state.slides_corpus.empty:
+        if not st.session_state.slides_corpus.empty and {"ID_презентации", "ИИ_сервис"}.issubset(st.session_state.slides_corpus.columns):
             st.session_state.slides_corpus = st.session_state.slides_corpus[
                 ~((st.session_state.slides_corpus["ID_презентации"] == art_id) & (st.session_state.slides_corpus["ИИ_сервис"] == service_name))
             ]
+        else:
+            st.session_state.slides_corpus = pd.DataFrame()
         st.session_state.slides_corpus = pd.concat([st.session_state.slides_corpus, df_new], ignore_index=True)
 
-        if not st.session_state.pres_summary.empty:
+        if not st.session_state.pres_summary.empty and {"ID_презентации", "ИИ_сервис"}.issubset(st.session_state.pres_summary.columns):
             st.session_state.pres_summary = st.session_state.pres_summary[
                 ~((st.session_state.pres_summary["ID_презентации"] == art_id) & (st.session_state.pres_summary["ИИ_сервис"] == service_name))
             ]
+        else:
+            st.session_state.pres_summary = pd.DataFrame()
         st.session_state.pres_summary = pd.concat([st.session_state.pres_summary, df_sum_new], ignore_index=True)
 
         save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
         st.session_state.selected_pair_view = f"{art_id} — {service_name}"
-        st.session_state.active_tab = "🔬 Послайдовый разбор"
+        st.session_state.active_tab = "🔬 Разбор слайдов"
         prog.progress(100, text="✅ Готово! Данные сохранены.")
         st.rerun()
 
 # --- СОДЕРЖИМОЕ ВЫБРАННОЙ ВКЛАДКИ ---
 active_tab = st.session_state.active_tab
 
-if active_tab == "🔬 Послайдовый разбор":
-    if st.session_state.slides_corpus.empty:
+if active_tab == "🔬 Разбор слайдов":
+    if st.session_state.slides_corpus.empty or "ID_презентации" not in st.session_state.pres_summary.columns:
         st.info("👈 Загрузите статью и PDF-презентацию в меню слева.")
     else:
         pairs = st.session_state.pres_summary.apply(lambda r: f"{r['ID_презентации']} — {r['ИИ_сервис']}", axis=1).tolist()
@@ -667,12 +669,13 @@ if active_tab == "🔬 Послайдовый разбор":
                     if os.path.exists(img_p):
                         st.image(img_p, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                 with col_t:
-                    df_disp = pd.DataFrame(r.drop(labels=["Скриншот_слайда"])).rename(columns={r.name: "Выявленные трансформации"})
+                    drop_c = ["Скриншот_слайда"] if "Скриншот_слайда" in r.index else []
+                    df_disp = pd.DataFrame(r.drop(labels=drop_c)).rename(columns={r.name: "Выявленные трансформации"})
                     st.dataframe(df_disp, use_container_width=True)
                 st.divider()
 
-elif active_tab == "⚖️ Сравнение сервисов":
-    if st.session_state.pres_summary.empty:
+elif active_tab == "⚖️ Сравнение":
+    if st.session_state.pres_summary.empty or "ID_презентации" not in st.session_state.pres_summary.columns:
         st.info("Нет данных.")
     else:
         cnt = st.session_state.pres_summary.groupby("ID_презентации")["ИИ_сервис"].nunique()
@@ -686,8 +689,8 @@ elif active_tab == "⚖️ Сравнение сервисов":
             melted = c_df.melt(id_vars=["ИИ_сервис"], value_vars=["Сжатие_объема_%", "Сохранение_смысла_%", "Утрата_хеджирования_%", "Утрата_коннекторов_%"], var_name="Метрика", value_name="Процент")
             st.plotly_chart(px.bar(melted, x="Метрика", y="Процент", color="ИИ_сервис", barmode="group", text_auto=True), use_container_width=True)
 
-elif active_tab == "📈 Статистика и графики":
-    if st.session_state.pres_summary.empty:
+elif active_tab == "📈 Статистика":
+    if st.session_state.pres_summary.empty or "ID_презентации" not in st.session_state.pres_summary.columns:
         st.info("Нет данных.")
     else:
         agg = st.session_state.pres_summary.groupby("ИИ_сервис")[["Сжатие_объема_%", "Сохранение_смысла_%", "Утрата_хеджирования_%", "Утрата_коннекторов_%"]].mean().round(2).reset_index()
@@ -703,8 +706,9 @@ elif active_tab == "📈 Статистика и графики":
         for srv in st.session_state.slides_corpus["ИИ_сервис"].unique():
             sub = st.session_state.slides_corpus[st.session_state.slides_corpus["ИИ_сервис"] == srv]
             for col in trans_cols:
-                cnt_d = sum(1 for v in sub[col] if str(v).strip().lower() != "не выявлено")
-                freq_rows.append({"Сервис": srv, "Трансформация": col.replace("_", " "), "Доля_слайдов_%": round(cnt_d / max(len(sub), 1) * 100, 1)})
+                if col in sub.columns:
+                    cnt_d = sum(1 for v in sub[col] if str(v).strip().lower() != "не выявлено")
+                    freq_rows.append({"Сервис": srv, "Трансформация": col.replace("_", " "), "Доля_слайдов_%": round(cnt_d / max(len(sub), 1) * 100, 1)})
         st.plotly_chart(px.bar(pd.DataFrame(freq_rows), x="Доля_слайдов_%", y="Трансформация", color="Сервис", barmode="group", orientation="h"), use_container_width=True)
 
 elif active_tab == "🗂️ Реестр корпуса":
@@ -712,7 +716,7 @@ elif active_tab == "🗂️ Реестр корпуса":
     with col_r1:
         st.subheader(f"🗂️ Реестр сохраненных презентаций ({len(st.session_state.pres_summary)} шт.)")
     with col_r2:
-        if not st.session_state.slides_corpus.empty:
+        if not st.session_state.slides_corpus.empty and "ИИ_сервис" in st.session_state.slides_corpus.columns:
             excel_bytes = build_styled_excel(st.session_state.slides_corpus, st.session_state.pres_summary)
             st.download_button(
                 label="📥 Скачать весь корпус в Excel (.xlsx)",
@@ -746,7 +750,7 @@ elif active_tab == "🗂️ Реестр корпуса":
             st.success("✅ Корпус успешно восстановлен!")
             st.rerun()
 
-    if st.session_state.pres_summary.empty:
+    if st.session_state.pres_summary.empty or "ID_презентации" not in st.session_state.pres_summary.columns:
         st.info("Реестр пока пуст. Загрузите статью слева или восстановите корпус из Excel выше.")
     else:
         for idx, row in st.session_state.pres_summary.iterrows():
@@ -759,7 +763,7 @@ elif active_tab == "🗂️ Реестр корпуса":
                 with c2:
                     if st.button("👁️ Открыть", key=f"op_{idx}", use_container_width=True):
                         st.session_state.selected_pair_view = pair_key
-                        st.session_state.active_tab = "🔬 Послайдовый разбор"
+                        st.session_state.active_tab = "🔬 Разбор слайдов"
                         st.rerun()
                 with c3:
                     if st.button("✏️ Изменить", key=f"ed_{idx}", use_container_width=True):
