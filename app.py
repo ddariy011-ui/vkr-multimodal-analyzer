@@ -6,11 +6,14 @@ import nltk
 import re
 import os
 import pickle
+import base64
 import urllib.request
 import zipfile
 import pandas as pd
 import numpy as np
 import plotly.express as px
+import gspread
+from google.oauth2.service_account import Credentials
 from io import BytesIO
 from PIL import Image as PILImage
 from collections import Counter
@@ -24,7 +27,6 @@ from openpyxl.utils import get_column_letter
 
 st.set_page_config(page_title="Multimodal Discourse Analyzer", layout="wide", page_icon="🎓")
 
-# --- СТИЛЬ ИНТЕРФЕЙСА: КОМПАКТНЫЙ ЗАГОЛОВОК И ПРЯМОУГОЛЬНЫЕ КНОПКИ ---
 st.markdown("""
 <style>
     .block-container {
@@ -59,18 +61,45 @@ DB_FILE = os.path.join(BASE_DIR, "corpus_db.pkl")
 IMG_DIR = os.path.join(BASE_DIR, "slides_img")
 os.makedirs(IMG_DIR, exist_ok=True)
 
+# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ВЕЧНОЕ ХРАНЕНИЕ) ---
+@st.cache_resource
+def get_gsheet():
+    if "gcp_service_account" not in st.secrets:
+        return None
+    try:
+        base_url = "https://" + "googleapis.com"
+        scopes = [base_url + "spreadsheets", base_url + "drive"]
+        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+        client = gspread.authorize(creds)
+        return client.open("VKR_Multimodal_Corpus_DB")
+    except Exception:
+        return None
+
 def load_db():
+    sh = get_gsheet()
+    if sh is not None:
+        try:
+            ws_s = sh.worksheet("Slides")
+            ws_m = sh.worksheet("Summary")
+            s_records = ws_s.get_all_records()
+            m_records = ws_m.get_all_records()
+            if s_records and m_records:
+                s_df = pd.DataFrame(s_records)
+                m_df = pd.DataFrame(m_records)
+                num_cols_sum = ["Слайдов", "Сжатие_объема_%", "Сохранение_смысла_%", "MTLD_оригинал", "MTLD_слайды", "Утрата_хеджирования_%", "Утрата_коннекторов_%"]
+                for c in num_cols_sum:
+                    if c in m_df.columns:
+                        m_df[c] = pd.to_numeric(m_df[c], errors="coerce").fillna(0.0)
+                if "Номер_слайда" in s_df.columns:
+                    s_df["Номер_слайда"] = pd.to_numeric(s_df["Номер_слайда"], errors="coerce").fillna(1).astype(int)
+                return {"slides": s_df, "summary": m_df}
+        except Exception:
+            pass
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "rb") as f:
                 data = pickle.load(f)
-                s_df = data.get("slides", pd.DataFrame())
-                m_df = data.get("summary", pd.DataFrame())
-                if not s_df.empty and ("ID_презентации" not in s_df.columns or "ИИ_сервис" not in s_df.columns):
-                    return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
-                if not m_df.empty and ("ID_презентации" not in m_df.columns or "ИИ_сервис" not in m_df.columns):
-                    return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
-                return {"slides": s_df, "summary": m_df}
+                return {"slides": data.get("slides", pd.DataFrame()), "summary": data.get("summary", pd.DataFrame())}
         except Exception:
             pass
     return {"slides": pd.DataFrame(), "summary": pd.DataFrame()}
@@ -79,6 +108,20 @@ def save_db(slides_df, summary_df):
     os.makedirs(BASE_DIR, exist_ok=True)
     with open(DB_FILE, "wb") as f:
         pickle.dump({"slides": slides_df, "summary": summary_df}, f)
+    sh = get_gsheet()
+    if sh is not None:
+        try:
+            for ws_name, df_data in [("Slides", slides_df), ("Summary", summary_df)]:
+                try:
+                    ws = sh.worksheet(ws_name)
+                except gspread.WorksheetNotFound:
+                    ws = sh.add_worksheet(title=ws_name, rows="2000", cols="30")
+                ws.clear()
+                if not df_data.empty:
+                    clean_df = df_data.fillna("").astype(str)
+                    ws.update([clean_df.columns.values.tolist()] + clean_df.values.tolist())
+        except Exception as e:
+            st.warning(f"Ошибка синхронизации с Google Таблицей: {e}")
 
 if "db_loaded" not in st.session_state:
     db = load_db()
@@ -410,6 +453,12 @@ def build_styled_excel(df_slides, df_summary):
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
                 if col_name == "Скриншот_слайда":
                     img_path = os.path.join(IMG_DIR, f"{row['ID_презентации']}_{srv}_{row['Номер_слайда']}.png")
+                    if not os.path.exists(img_path) and len(str(row.get("Скриншот_слайда", ""))) > 100:
+                        try:
+                            with open(img_path, "wb") as f_img:
+                                f_img.write(base64.b64decode(str(row["Скриншот_слайда"])))
+                        except Exception:
+                            pass
                     if os.path.exists(img_path):
                         xl_img = XLImage(img_path)
                         xl_img.width = 165
@@ -458,6 +507,11 @@ def build_styled_excel(df_slides, df_summary):
 
 # --- БОКОВАЯ ПАНЕЛЬ ---
 st.sidebar.title("⚙️ Загрузка материалов")
+if get_gsheet() is not None:
+    st.sidebar.success("☁️ Облачная БД подключена (Google Таблицы)")
+else:
+    st.sidebar.warning("💾 Локальный режим (проверьте Secrets или доступ к таблице)")
+
 art_id = st.sidebar.text_input("ID статьи (одинаковый для пары)", value="ART_01")
 service_name = st.sidebar.selectbox("ИИ-сервис", ["Gamma", "Presentacium"])
 source_file = st.sidebar.file_uploader("1. Исходная статья (.txt, .docx, .pdf)", type=["txt", "docx", "pdf"])
@@ -465,9 +519,9 @@ pdf_file = st.sidebar.file_uploader("2. Презентация (.pdf)", type=["p
 run_btn = st.sidebar.button("🚀 Запустить анализ и сохранить", type="primary", use_container_width=True)
 
 if not st.session_state.pres_summary.empty and "ID_презентации" in st.session_state.pres_summary.columns:
-    st.sidebar.success(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
+    st.sidebar.info(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
 
-# --- КОМПАКТНЫЙ ЗАГОЛОВОК И НАСТОЯЩИЕ КНОПКИ ВКЛАДОК ---
+# --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ ВКЛАДОК ---
 st.markdown('<div class="app-header">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
 
 tab_names = ["🔬 Разбор слайдов", "⚖️ Сравнение", "📈 Статистика", "🗂️ Реестр корпуса"]
@@ -514,8 +568,10 @@ if run_btn:
             slide_text = page.get_text("text").strip()
             all_pres_text.append(slide_text)
 
-            pix = page.get_pixmap(dpi=95)
-            pix.save(os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.png"))
+            pix = page.get_pixmap(dpi=85)
+            img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.png")
+            pix.save(img_path)
+            b64_img = base64.b64encode(pix.tobytes("png")).decode("utf-8")
 
             lem_sld_txt = lemmatize_for_tfidf([slide_text])[0]
             s_vec = vec_para.transform([lem_sld_txt])
@@ -555,7 +611,7 @@ if run_btn:
                 "Метаданные_статьи": source_file.name,
                 "ИИ_сервис": service_name,
                 "Номер_слайда": idx + 1,
-                "Скриншот_слайда": "[Изображение в Excel]",
+                "Скриншот_слайда": b64_img[:45000],
                 "Текст_исходный": matched_src,
                 "Текст_со_слайда": slide_text,
                 "Полнота_и_опущения": omissions_str,
@@ -633,7 +689,7 @@ if run_btn:
         save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
         st.session_state.selected_pair_view = f"{art_id} — {service_name}"
         st.session_state.active_tab = "🔬 Разбор слайдов"
-        prog.progress(100, text="✅ Готово! Данные сохранены.")
+        prog.progress(100, text="✅ Готово! Данные сохранены в облако.")
         st.rerun()
 
 # --- СОДЕРЖИМОЕ ВЫБРАННОЙ ВКЛАДКИ ---
@@ -666,6 +722,12 @@ if active_tab == "🔬 Разбор слайдов":
                 col_i, col_t = st.columns([1, 3])
                 with col_i:
                     img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{s_num}.png")
+                    if not os.path.exists(img_p) and "Скриншот_слайда" in r.index and len(str(r["Скриншот_слайда"])) > 100:
+                        try:
+                            with open(img_p, "wb") as f_img:
+                                f_img.write(base64.b64decode(str(r["Скриншот_слайда"])))
+                        except Exception:
+                            pass
                     if os.path.exists(img_p):
                         st.image(img_p, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                 with col_t:
@@ -727,31 +789,8 @@ elif active_tab == "🗂️ Реестр корпуса":
                 use_container_width=True
             )
 
-    with st.expander("📤 Восстановить ранее сохраненный корпус из Excel (.xlsx)", expanded=st.session_state.pres_summary.empty):
-        restored_xlsx = st.file_uploader("Выберите ваш файл Корпус_диплом_Мультимодальные_трансформации.xlsx", type=["xlsx"], key="restore_uploader")
-        if restored_xlsx and st.button("🔄 Загрузить данные в реестр"):
-            xl = pd.ExcelFile(restored_xlsx)
-            restored_slides = []
-            for sheet in ["Gamma", "Presentacium"]:
-                if sheet in xl.sheet_names:
-                    df_sh = pd.read_excel(xl, sheet_name=sheet, header=1)
-                    df_sh.columns = [str(c).strip().replace(" ", "_") for c in df_sh.columns]
-                    for col_f in ["ID_презентации", "Метаданные_статьи", "ИИ_сервис"]:
-                        if col_f in df_sh.columns:
-                            df_sh[col_f] = df_sh[col_f].ffill()
-                    restored_slides.append(df_sh)
-            if restored_slides:
-                st.session_state.slides_corpus = pd.concat(restored_slides, ignore_index=True)
-            if "Сводная_статистика" in xl.sheet_names:
-                df_sm = pd.read_excel(xl, sheet_name="Сводная_статистика")
-                df_sm.columns = [str(c).strip().replace(" ", "_") for c in df_sm.columns]
-                st.session_state.pres_summary = df_sm
-            save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
-            st.success("✅ Корпус успешно восстановлен!")
-            st.rerun()
-
     if st.session_state.pres_summary.empty or "ID_презентации" not in st.session_state.pres_summary.columns:
-        st.info("Реестр пока пуст. Загрузите статью слева или восстановите корпус из Excel выше.")
+        st.info("Реестр пока пуст. Загрузите статью и презентацию в меню слева — они автоматически сохранятся в Google Таблицу.")
     else:
         for idx, row in st.session_state.pres_summary.iterrows():
             pair_key = f"{row['ID_презентации']} — {row['ИИ_сервис']}"
