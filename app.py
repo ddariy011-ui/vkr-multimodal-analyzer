@@ -13,7 +13,6 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import gspread
-from google.oauth2.service_account import Credentials
 from io import BytesIO
 from PIL import Image as PILImage
 from collections import Counter
@@ -61,22 +60,21 @@ DB_FILE = os.path.join(BASE_DIR, "corpus_db.pkl")
 IMG_DIR = os.path.join(BASE_DIR, "slides_img")
 os.makedirs(IMG_DIR, exist_ok=True)
 
-# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ВЕЧНОЕ ХРАНЕНИЕ) ---
+SHEET_ID = "1J1a0TqZw-L0ZVfr0aleZPuGSz8Y_ok74BPvbi4-wDMg"
+
+# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ПРЯМОЙ ДОСТУП ПО ID) ---
 def get_gsheet():
     if "gcp_service_account" not in st.secrets:
         return None, "В Secrets не найден раздел [gcp_service_account]"
     try:
-        creds = Credentials.from_service_account_info(
-            st.secrets["gcp_service_account"],
-            scopes=gspread.auth.DEFAULT_SCOPES
-        )
-        client = gspread.authorize(creds)
-        sh = client.open("VKR_Multimodal_Corpus_DB")
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        if "private_key" in creds_dict:
+            creds_dict["private_key"] = creds_dict["private_key"].replace("\\n", "\n")
+        client = gspread.service_account_from_dict(creds_dict)
+        sh = client.open_by_key(SHEET_ID.strip())
         return sh, None
-    except gspread.SpreadsheetNotFound:
-        return None, "Таблица 'VKR_Multimodal_Corpus_DB' не найдена или боту не выдан доступ Редактора."
     except Exception as e:
-        return None, f"Ошибка подключения: {e}"
+        return None, f"Ошибка доступа к таблице: {type(e).__name__} — {e}"
 
 def load_db():
     sh, _ = get_gsheet()
@@ -114,7 +112,7 @@ def save_db(slides_df, summary_df):
     os.makedirs(BASE_DIR, exist_ok=True)
     with open(DB_FILE, "wb") as f:
         pickle.dump({"slides": slides_df, "summary": summary_df}, f)
-    sh, err = get_gsheet()
+    sh, _ = get_gsheet()
     if sh is not None:
         try:
             for ws_name, df_data in [("Slides", slides_df), ("Summary", summary_df)]:
