@@ -62,22 +62,24 @@ IMG_DIR = os.path.join(BASE_DIR, "slides_img")
 os.makedirs(IMG_DIR, exist_ok=True)
 
 # --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ВЕЧНОЕ ХРАНЕНИЕ) ---
-@st.cache_resource
 def get_gsheet():
     if "gcp_service_account" not in st.secrets:
-        return None
+        return None, "В Secrets не найден раздел [gcp_service_account]"
     try:
-        prefix = "https://www.googleapis." + "com/auth/"
-        scopes = [prefix + "spreadsheets", prefix + "drive"]
-        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+        creds = Credentials.from_service_account_info(
+            st.secrets["gcp_service_account"],
+            scopes=gspread.auth.DEFAULT_SCOPES
+        )
         client = gspread.authorize(creds)
-        return client.open("VKR_Multimodal_Corpus_DB")
+        sh = client.open("VKR_Multimodal_Corpus_DB")
+        return sh, None
+    except gspread.SpreadsheetNotFound:
+        return None, "Таблица 'VKR_Multimodal_Corpus_DB' не найдена или боту не выдан доступ Редактора."
     except Exception as e:
-        st.sidebar.error(f"Ошибка БД: {e}")
-        return None
+        return None, f"Ошибка подключения: {e}"
 
 def load_db():
-    sh = get_gsheet()
+    sh, _ = get_gsheet()
     if sh is not None:
         try:
             ws_s = sh.worksheet("Slides")
@@ -87,7 +89,10 @@ def load_db():
             if s_records and m_records:
                 s_df = pd.DataFrame(s_records)
                 m_df = pd.DataFrame(m_records)
-                num_cols_sum = ["Слайдов", "Сжатие_объема_%", "Сохранение_смысла_%", "MTLD_оригинал", "MTLD_слайды", "Утрата_хеджирования_%", "Утрата_коннекторов_%"]
+                num_cols_sum = [
+                    "Слайдов", "Сжатие_объема_%", "Сохранение_смысла_%",
+                    "MTLD_оригинал", "MTLD_слайды", "Утрата_хеджирования_%", "Утрата_коннекторов_%"
+                ]
                 for c in num_cols_sum:
                     if c in m_df.columns:
                         m_df[c] = pd.to_numeric(m_df[c], errors="coerce").fillna(0.0)
@@ -109,7 +114,7 @@ def save_db(slides_df, summary_df):
     os.makedirs(BASE_DIR, exist_ok=True)
     with open(DB_FILE, "wb") as f:
         pickle.dump({"slides": slides_df, "summary": summary_df}, f)
-    sh = get_gsheet()
+    sh, err = get_gsheet()
     if sh is not None:
         try:
             for ws_name, df_data in [("Slides", slides_df), ("Summary", summary_df)]:
@@ -508,10 +513,11 @@ def build_styled_excel(df_slides, df_summary):
 
 # --- БОКОВАЯ ПАНЕЛЬ ---
 st.sidebar.title("⚙️ Загрузка материалов")
-if get_gsheet() is not None:
+sh_conn, sh_err = get_gsheet()
+if sh_conn is not None:
     st.sidebar.success("☁️ Облачная БД подключена (Google Таблицы)")
 else:
-    st.sidebar.warning("💾 Локальный режим (проверьте Secrets или доступ к таблице)")
+    st.sidebar.warning(f"💾 Локальный режим ({sh_err})")
 
 art_id = st.sidebar.text_input("ID статьи (одинаковый для пары)", value="ART_01")
 service_name = st.sidebar.selectbox("ИИ-сервис", ["Gamma", "Presentacium"])
