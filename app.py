@@ -67,12 +67,13 @@ def get_gsheet():
     if "gcp_service_account" not in st.secrets:
         return None
     try:
-        base_url = "https://" + "googleapis.com"
-        scopes = [base_url + "spreadsheets", base_url + "drive"]
+        prefix = "https://" + "googleapis.com"
+        scopes = [prefix + "spreadsheets", prefix + "drive"]
         creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
         client = gspread.authorize(creds)
         return client.open("VKR_Multimodal_Corpus_DB")
-    except Exception:
+    except Exception as e:
+        st.sidebar.error(f"Ошибка БД: {e}")
         return None
 
 def load_db():
