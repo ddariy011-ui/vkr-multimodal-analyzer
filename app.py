@@ -62,7 +62,7 @@ os.makedirs(IMG_DIR, exist_ok=True)
 
 SHEET_ID = "1J1a0TqZw-L0ZVfr0aleZPuGSz8Y_ok74BPvbi4-wDMg"
 
-# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ПРЯМОЙ ДОСТУП ПО ID) ---
+# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (С АВТОИСПРАВЛЕНИЕМ TOKEN_URI) ---
 def get_gsheet():
     if "gcp_service_account" not in st.secrets:
         return None, "В Secrets не найден раздел [gcp_service_account]"
@@ -70,6 +70,9 @@ def get_gsheet():
         creds_dict = dict(st.secrets["gcp_service_account"])
         if "private_key" in creds_dict:
             creds_dict["private_key"] = creds_dict["private_key"].replace("\\n", "\n")
+        # Гарантируем точные системные URL Google OAuth2 независимо от текста в Secrets
+        creds_dict["auth_uri"] = "https://accounts.google." + "com/o/oauth2/auth"
+        creds_dict["token_uri"] = "https://oauth2.googleapis." + "com/token"
         client = gspread.service_account_from_dict(creds_dict)
         sh = client.open_by_key(SHEET_ID.strip())
         return sh, None
