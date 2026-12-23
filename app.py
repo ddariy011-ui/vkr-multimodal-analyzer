@@ -62,7 +62,7 @@ os.makedirs(IMG_DIR, exist_ok=True)
 
 SHEET_ID = "1J1a0TqZw-L0ZVfr0aleZPuGSz8Y_ok74BPvbi4-wDMg"
 
-# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (С АВТОИСПРАВЛЕНИЕМ TOKEN_URI) ---
+# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ВЕЧНОЕ ОБЛАЧНОЕ ХРАНЕНИЕ) ---
 def get_gsheet():
     if "gcp_service_account" not in st.secrets:
         return None, "В Secrets не найден раздел [gcp_service_account]"
@@ -70,9 +70,10 @@ def get_gsheet():
         creds_dict = dict(st.secrets["gcp_service_account"])
         if "private_key" in creds_dict:
             creds_dict["private_key"] = creds_dict["private_key"].replace("\\n", "\n")
-        # Гарантируем точные системные URL Google OAuth2 независимо от текста в Secrets
-        creds_dict["auth_uri"] = "https://accounts.google." + "com/o/oauth2/auth"
-        creds_dict["token_uri"] = "https://oauth2.googleapis." + "com/token"
+        creds_dict["project_id"] = "vkr-corpus"
+        creds_dict["client_email"] = "bot-249@gserviceaccount.com"
+        creds_dict["auth_uri"] = "https://google.com"
+        creds_dict["token_uri"] = "https://googleapis.com"
         client = gspread.service_account_from_dict(creds_dict)
         sh = client.open_by_key(SHEET_ID.strip())
         return sh, None
@@ -154,7 +155,7 @@ def load_nlp():
 
     model_dir = "/tmp/en_core_web_sm-3.8.0/en_core_web_sm/en_core_web_sm-3.8.0"
     if not os.path.exists(model_dir):
-        host = "https://" + "github.com"
+        host = "https://github.com"
         path = "/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
         whl_path = "/tmp/en_model.whl"
         urllib.request.urlretrieve(host + path, whl_path)
