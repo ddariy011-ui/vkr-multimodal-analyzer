@@ -12,4 +12,4 @@ openpyxl
 pillow
 gspread
 google-auth
-pdf2image
+pypdfium2
