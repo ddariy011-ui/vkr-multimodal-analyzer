@@ -14,7 +14,7 @@ import numpy as np
 import plotly.express as px
 import gspread
 from io import BytesIO
-from PIL import Image as PILImage, ImageFile
+from PIL import Image as PILImage, ImageFile, ImageStat
 from collections import Counter
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -133,26 +133,44 @@ def save_db(slides_df, summary_df):
         except Exception as e:
             st.warning(f"Ошибка синхронизации с Google Таблицей: {e}")
 
+def render_slide_jpg_bytes(page):
+    # Явный рендеринг RGB без альфа-канала (непрозрачный белый фон)
+    pix = page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2), colorspace=fitz.csRGB, alpha=False)
+    im = PILImage.frombytes("RGB", [pix.width, pix.height], pix.samples)
+    buf = BytesIO()
+    im.save(buf, format="JPEG", quality=75, optimize=True)
+    return buf.getvalue()
+
+def is_black_image(pil_im):
+    stat = ImageStat.Stat(pil_im.convert("L"))
+    return stat.mean[0] < 3.0 and stat.stddev[0] < 3.0
+
 def get_valid_slide_image(s_id, s_srv, s_num, b64_str):
     img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{s_num}.jpg")
-    if not os.path.exists(img_p) and b64_str and len(str(b64_str)) > 100:
+    if os.path.exists(img_p):
+        try:
+            im = PILImage.open(img_p)
+            im.load()
+            if is_black_image(im):
+                os.remove(img_p)
+            else:
+                return img_p
+        except Exception:
+            if os.path.exists(img_p):
+                os.remove(img_p)
+
+    if b64_str and len(str(b64_str)) > 100:
         try:
             raw = base64.b64decode(str(b64_str))
             im = PILImage.open(BytesIO(raw))
             im.load()
             im = im.convert("RGB")
+            if is_black_image(im):
+                return None
             im.save(img_p, format="JPEG", quality=80)
-        except Exception:
-            if os.path.exists(img_p):
-                os.remove(img_p)
-            return None
-    if os.path.exists(img_p):
-        try:
-            im = PILImage.open(img_p)
-            im.load()
             return img_p
         except Exception:
-            os.remove(img_p)
+            return None
     return None
 
 if "db_loaded" not in st.session_state:
@@ -494,7 +512,7 @@ def build_styled_excel(df_slides, df_summary):
                         except Exception:
                             cell.value = "[Скриншот не загружен]"
                     else:
-                        cell.value = "[Перезагрузите PDF для миниатюры]"
+                        cell.value = "[Обновите PDF через кнопку в меню]"
                 else:
                     cell.value = row.get(col_name, "")
 
@@ -552,6 +570,29 @@ run_btn = st.sidebar.button("🚀 Запустить анализ и сохра�
 
 if not st.session_state.pres_summary.empty and "ID_презентации" in st.session_state.pres_summary.columns:
     st.sidebar.info(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
+    with st.sidebar.expander("🖼️ Быстро восстановить скриншоты"):
+        st.caption("Если у сохраненной презентации пропали картинки, выберите ее PDF ниже (статью загружать не нужно):")
+        fix_pairs = st.session_state.pres_summary.apply(lambda r: f"{r['ID_презентации']} — {r['ИИ_сервис']}", axis=1).tolist()
+        fix_sel = st.selectbox("Презентация из базы:", fix_pairs, key="fix_img_sel")
+        fix_pdf = st.file_uploader("PDF этой презентации", type=["pdf"], key="fix_img_pdf")
+        if st.button("🔄 Обновить только скриншоты", use_container_width=True):
+            if not fix_pdf:
+                st.error("Прикрепите PDF-файл.")
+            else:
+                f_id, f_srv = fix_sel.split(" — ")
+                doc_fix = fitz.open(stream=fix_pdf.read(), filetype="pdf")
+                for p_i in range(len(doc_fix)):
+                    jb = render_slide_jpg_bytes(doc_fix[p_i])
+                    p_out = os.path.join(IMG_DIR, f"{f_id}_{f_srv}_{p_i + 1}.jpg")
+                    with open(p_out, "wb") as fo:
+                        fo.write(jb)
+                    b64_j = base64.b64encode(jb).decode("utf-8")
+                    mask = (st.session_state.slides_corpus["ID_презентации"] == f_id) & (st.session_state.slides_corpus["ИИ_сервис"] == f_srv) & (st.session_state.slides_corpus["Номер_слайда"] == (p_i + 1))
+                    st.session_state.slides_corpus.loc[mask, "Скриншот_слайда"] = b64_j
+                save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
+                st.session_state.selected_pair_view = fix_sel
+                st.success("✅ Скриншоты обновлены!")
+                st.rerun()
 
 # --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ ВКЛАДОК ---
 st.markdown('<div class="app-header">🎓 Цифровой анализатор мультимодальных вторичных текстов</div>', unsafe_allow_html=True)
@@ -600,12 +641,7 @@ if run_btn:
             slide_text = page.get_text("text").strip()
             all_pres_text.append(slide_text)
 
-            # Рендеринг с alpha=False (белый фон вместо черного квадрата)
-            pix = page.get_pixmap(dpi=80, alpha=False)
-            pil_im = PILImage.frombytes("RGB", [pix.width, pix.height], pix.samples)
-            buf_jpg = BytesIO()
-            pil_im.save(buf_jpg, format="JPEG", quality=75, optimize=True)
-            jpg_bytes = buf_jpg.getvalue()
+            jpg_bytes = render_slide_jpg_bytes(page)
             img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.jpg")
             with open(img_path, "wb") as f_out:
                 f_out.write(jpg_bytes)
@@ -764,9 +800,9 @@ if active_tab == "🔬 Разбор слайдов":
                         try:
                             st.image(valid_img, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                         except Exception:
-                            st.info("🖼️ Миниатюра недоступна (перезагрузите PDF при необходимости)")
+                            st.info("🖼️ Обновите PDF в блоке «Быстро восстановить скриншоты» слева")
                     else:
-                        st.info("🖼️ Миниатюра недоступна (перезагрузите PDF при необходимости)")
+                        st.info("🖼️ Обновите PDF в блоке «Быстро восстановить скриншоты» слева")
                 with col_t:
                     drop_c = ["Скриншот_слайда"] if "Скриншот_слайда" in r.index else []
                     df_disp = pd.DataFrame(r.drop(labels=drop_c)).rename(columns={r.name: "Выявленные трансформации"})
