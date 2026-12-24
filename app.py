@@ -14,7 +14,7 @@ import numpy as np
 import plotly.express as px
 import gspread
 from io import BytesIO
-from PIL import Image as PILImage
+from PIL import Image as PILImage, ImageFile
 from collections import Counter
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -23,6 +23,8 @@ import openpyxl
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 st.set_page_config(page_title="Multimodal Discourse Analyzer", layout="wide", page_icon="🎓")
 
@@ -62,7 +64,7 @@ os.makedirs(IMG_DIR, exist_ok=True)
 
 SHEET_ID = "1J1a0TqZw-L0ZVfr0aleZPuGSz8Y_ok74BPvbi4-wDMg"
 
-# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ПОЛНЫЕ ТОЧНЫЕ АДРЕСА) ---
+# --- ПОДКЛЮЧЕНИЕ К GOOGLE ТАБЛИЦАМ (ВЕЧНОЕ ОБЛАЧНОЕ ХРАНЕНИЕ) ---
 def get_gsheet():
     if "gcp_service_account" not in st.secrets:
         return None, "В Secrets не найден раздел [gcp_service_account]"
@@ -130,6 +132,28 @@ def save_db(slides_df, summary_df):
                     ws.update([clean_df.columns.values.tolist()] + clean_df.values.tolist())
         except Exception as e:
             st.warning(f"Ошибка синхронизации с Google Таблицей: {e}")
+
+def get_valid_slide_image(s_id, s_srv, s_num, b64_str):
+    img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{s_num}.jpg")
+    if not os.path.exists(img_p) and b64_str and len(str(b64_str)) > 100:
+        try:
+            raw = base64.b64decode(str(b64_str))
+            im = PILImage.open(BytesIO(raw))
+            im.load()
+            im = im.convert("RGB")
+            im.save(img_p, format="JPEG", quality=80)
+        except Exception:
+            if os.path.exists(img_p):
+                os.remove(img_p)
+            return None
+    if os.path.exists(img_p):
+        try:
+            im = PILImage.open(img_p)
+            im.load()
+            return img_p
+        except Exception:
+            os.remove(img_p)
+    return None
 
 if "db_loaded" not in st.session_state:
     db = load_db()
@@ -460,18 +484,17 @@ def build_styled_excel(df_slides, df_summary):
                 cell.font = Font(name="Calibri", size=9)
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
                 if col_name == "Скриншот_слайда":
-                    img_path = os.path.join(IMG_DIR, f"{row['ID_презентации']}_{srv}_{row['Номер_слайда']}.png")
-                    if not os.path.exists(img_path) and len(str(row.get("Скриншот_слайда", ""))) > 100:
+                    img_path = get_valid_slide_image(row['ID_презентации'], srv, int(row['Номер_слайда']), row.get("Скриншот_слайда", ""))
+                    if img_path:
                         try:
-                            with open(img_path, "wb") as f_img:
-                                f_img.write(base64.b64decode(str(row["Скриншот_слайда"])))
+                            xl_img = XLImage(img_path)
+                            xl_img.width = 165
+                            xl_img.height = 95
+                            ws.add_image(xl_img, f"{get_column_letter(c_i)}{excel_row}")
                         except Exception:
-                            pass
-                    if os.path.exists(img_path):
-                        xl_img = XLImage(img_path)
-                        xl_img.width = 165
-                        xl_img.height = 95
-                        ws.add_image(xl_img, f"{get_column_letter(c_i)}{excel_row}")
+                            cell.value = "[Скриншот не загружен]"
+                    else:
+                        cell.value = "[Перезагрузите PDF для миниатюры]"
                 else:
                     cell.value = row.get(col_name, "")
 
@@ -577,10 +600,15 @@ if run_btn:
             slide_text = page.get_text("text").strip()
             all_pres_text.append(slide_text)
 
-            pix = page.get_pixmap(dpi=85)
-            img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.png")
-            pix.save(img_path)
-            b64_img = base64.b64encode(pix.tobytes("png")).decode("utf-8")
+            pix = page.get_pixmap(dpi=65)
+            pil_im = PILImage.open(BytesIO(pix.tobytes("png"))).convert("RGB")
+            buf_jpg = BytesIO()
+            pil_im.save(buf_jpg, format="JPEG", quality=65, optimize=True)
+            jpg_bytes = buf_jpg.getvalue()
+            img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.jpg")
+            with open(img_path, "wb") as f_out:
+                f_out.write(jpg_bytes)
+            b64_img = base64.b64encode(jpg_bytes).decode("utf-8")
 
             lem_sld_txt = lemmatize_for_tfidf([slide_text])[0]
             s_vec = vec_para.transform([lem_sld_txt])
@@ -620,7 +648,7 @@ if run_btn:
                 "Метаданные_статьи": source_file.name,
                 "ИИ_сервис": service_name,
                 "Номер_слайда": idx + 1,
-                "Скриншот_слайда": b64_img[:45000],
+                "Скриншот_слайда": b64_img,
                 "Текст_исходный": matched_src,
                 "Текст_со_слайда": slide_text,
                 "Полнота_и_опущения": omissions_str,
@@ -730,15 +758,14 @@ if active_tab == "🔬 Разбор слайдов":
                 st.markdown(f"#### Слайд {s_num} (`{s_id}` — `{s_srv}`) | Доминанта: {r['Доминанта']}")
                 col_i, col_t = st.columns([1, 3])
                 with col_i:
-                    img_p = os.path.join(IMG_DIR, f"{s_id}_{s_srv}_{s_num}.png")
-                    if not os.path.exists(img_p) and "Скриншот_слайда" in r.index and len(str(r["Скриншот_слайда"])) > 100:
+                    valid_img = get_valid_slide_image(s_id, s_srv, s_num, r.get("Скриншот_слайда", ""))
+                    if valid_img:
                         try:
-                            with open(img_p, "wb") as f_img:
-                                f_img.write(base64.b64decode(str(r["Скриншот_слайда"])))
+                            st.image(valid_img, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
                         except Exception:
-                            pass
-                    if os.path.exists(img_p):
-                        st.image(img_p, caption=f"Слайд {s_num} ({s_srv})", use_container_width=True)
+                            st.info("🖼️ Миниатюра недоступна (перезагрузите PDF при необходимости)")
+                    else:
+                        st.info("🖼️ Миниатюра недоступна (перезагрузите PDF при необходимости)")
                 with col_t:
                     drop_c = ["Скриншот_слайда"] if "Скриншот_слайда" in r.index else []
                     df_disp = pd.DataFrame(r.drop(labels=drop_c)).rename(columns={r.name: "Выявленные трансформации"})
@@ -830,8 +857,8 @@ elif active_tab == "🗂️ Реестр корпуса":
                         if st.form_submit_button("💾 Сохранить"):
                             oid, osrv = st.session_state.edit_target
                             for s_num in range(1, int(row['Слайдов']) + 1):
-                                op = os.path.join(IMG_DIR, f"{oid}_{osrv}_{s_num}.png")
-                                np_p = os.path.join(IMG_DIR, f"{nid}_{nsrv}_{s_num}.png")
+                                op = os.path.join(IMG_DIR, f"{oid}_{osrv}_{s_num}.jpg")
+                                np_p = os.path.join(IMG_DIR, f"{nid}_{nsrv}_{s_num}.jpg")
                                 if os.path.exists(op): os.rename(op, np_p)
                             st.session_state.pres_summary.loc[(st.session_state.pres_summary["ID_презентации"] == oid) & (st.session_state.pres_summary["ИИ_сервис"] == osrv), ["ID_презентации", "ИИ_сервис"]] = [nid, nsrv]
                             st.session_state.slides_corpus.loc[(st.session_state.slides_corpus["ID_презентации"] == oid) & (st.session_state.slides_corpus["ИИ_сервис"] == osrv), ["ID_презентации", "ИИ_сервис"]] = [nid, nsrv]
