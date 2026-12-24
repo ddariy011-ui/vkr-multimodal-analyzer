@@ -600,10 +600,11 @@ if run_btn:
             slide_text = page.get_text("text").strip()
             all_pres_text.append(slide_text)
 
-            pix = page.get_pixmap(dpi=65)
-            pil_im = PILImage.open(BytesIO(pix.tobytes("png"))).convert("RGB")
+            # Рендеринг с alpha=False (белый фон вместо черного квадрата)
+            pix = page.get_pixmap(dpi=80, alpha=False)
+            pil_im = PILImage.frombytes("RGB", [pix.width, pix.height], pix.samples)
             buf_jpg = BytesIO()
-            pil_im.save(buf_jpg, format="JPEG", quality=65, optimize=True)
+            pil_im.save(buf_jpg, format="JPEG", quality=75, optimize=True)
             jpg_bytes = buf_jpg.getvalue()
             img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.jpg")
             with open(img_path, "wb") as f_out:
