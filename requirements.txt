@@ -3,12 +3,13 @@ pymupdf
 python-docx
 spacy
 nltk
-scikit-learn
-lexicalrichness
 pandas
 numpy
+plotly
+scikit-learn
+lexicalrichness
 openpyxl
 pillow
-plotly
 gspread
 google-auth
+pdf2image
