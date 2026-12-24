@@ -1,5 +1,6 @@
 import streamlit as st
 import fitz  # PyMuPDF
+import pypdfium2 as pdfium
 import docx
 import spacy
 import nltk
@@ -15,7 +16,6 @@ import plotly.express as px
 import gspread
 from io import BytesIO
 from PIL import Image as PILImage, ImageFile, ImageStat
-from pdf2image import convert_from_bytes
 from collections import Counter
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -135,10 +135,13 @@ def save_db(slides_df, summary_df):
             st.warning(f"Ошибка синхронизации с Google Таблицей: {e}")
 
 def render_all_slides_jpg(pdf_bytes):
-    pil_pages = convert_from_bytes(pdf_bytes, dpi=95, fmt="jpeg")
+    # Движок Google PDFium (pypdfium2) — рисует как Chrome, без системных зависимостей
+    pdf = pdfium.PdfDocument(pdf_bytes)
     result_bytes = []
-    for im in pil_pages:
-        im = im.convert("RGB")
+    for i in range(len(pdf)):
+        page = pdf[i]
+        bitmap = page.render(scale=1.3)
+        im = bitmap.to_pil().convert("RGB")
         im.thumbnail((800, 600))
         q = 75
         while True:
@@ -149,6 +152,7 @@ def render_all_slides_jpg(pdf_bytes):
                 break
             q -= 10
         result_bytes.append(jb)
+    pdf.close()
     return result_bytes
 
 def is_black_image(pil_im):
@@ -599,7 +603,7 @@ if not st.session_state.pres_summary.empty and "ID_презентации" in st
                     st.session_state.slides_corpus.loc[mask, "Скриншот_слайда"] = b64_j
                 save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
                 st.session_state.selected_pair_view = fix_sel
-                st.success("✅ Скриншоты обновлены и сохранены в Google Таблицу!")
+                st.success("✅ Скриншоты обновлены и навсегда сохранены в Google Таблицу!")
                 st.rerun()
 
 # --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ ВКЛАДОК ---
