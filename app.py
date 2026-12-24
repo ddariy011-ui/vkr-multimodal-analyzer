@@ -15,6 +15,7 @@ import plotly.express as px
 import gspread
 from io import BytesIO
 from PIL import Image as PILImage, ImageFile, ImageStat
+from pdf2image import convert_from_bytes
 from collections import Counter
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -133,13 +134,22 @@ def save_db(slides_df, summary_df):
         except Exception as e:
             st.warning(f"Ошибка синхронизации с Google Таблицей: {e}")
 
-def render_slide_jpg_bytes(page):
-    # Явный рендеринг RGB без альфа-канала (непрозрачный белый фон)
-    pix = page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2), colorspace=fitz.csRGB, alpha=False)
-    im = PILImage.frombytes("RGB", [pix.width, pix.height], pix.samples)
-    buf = BytesIO()
-    im.save(buf, format="JPEG", quality=75, optimize=True)
-    return buf.getvalue()
+def render_all_slides_jpg(pdf_bytes):
+    pil_pages = convert_from_bytes(pdf_bytes, dpi=95, fmt="jpeg")
+    result_bytes = []
+    for im in pil_pages:
+        im = im.convert("RGB")
+        im.thumbnail((800, 600))
+        q = 75
+        while True:
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=q, optimize=True)
+            jb = buf.getvalue()
+            if len(base64.b64encode(jb)) < 45000 or q <= 35:
+                break
+            q -= 10
+        result_bytes.append(jb)
+    return result_bytes
 
 def is_black_image(pil_im):
     stat = ImageStat.Stat(pil_im.convert("L"))
@@ -570,8 +580,7 @@ run_btn = st.sidebar.button("🚀 Запустить анализ и сохра�
 
 if not st.session_state.pres_summary.empty and "ID_презентации" in st.session_state.pres_summary.columns:
     st.sidebar.info(f"📊 В корпусе: {len(st.session_state.pres_summary)} през. ({len(st.session_state.slides_corpus)} сл.)")
-    with st.sidebar.expander("🖼️ Быстро восстановить скриншоты"):
-        st.caption("Если у сохраненной презентации пропали картинки, выберите ее PDF ниже (статью загружать не нужно):")
+    with st.sidebar.expander("🖼️ Быстро восстановить скриншоты", expanded=True):
         fix_pairs = st.session_state.pres_summary.apply(lambda r: f"{r['ID_презентации']} — {r['ИИ_сервис']}", axis=1).tolist()
         fix_sel = st.selectbox("Презентация из базы:", fix_pairs, key="fix_img_sel")
         fix_pdf = st.file_uploader("PDF этой презентации", type=["pdf"], key="fix_img_pdf")
@@ -580,9 +589,8 @@ if not st.session_state.pres_summary.empty and "ID_презентации" in st
                 st.error("Прикрепите PDF-файл.")
             else:
                 f_id, f_srv = fix_sel.split(" — ")
-                doc_fix = fitz.open(stream=fix_pdf.read(), filetype="pdf")
-                for p_i in range(len(doc_fix)):
-                    jb = render_slide_jpg_bytes(doc_fix[p_i])
+                jpg_list = render_all_slides_jpg(fix_pdf.read())
+                for p_i, jb in enumerate(jpg_list):
                     p_out = os.path.join(IMG_DIR, f"{f_id}_{f_srv}_{p_i + 1}.jpg")
                     with open(p_out, "wb") as fo:
                         fo.write(jb)
@@ -591,7 +599,7 @@ if not st.session_state.pres_summary.empty and "ID_презентации" in st
                     st.session_state.slides_corpus.loc[mask, "Скриншот_слайда"] = b64_j
                 save_db(st.session_state.slides_corpus, st.session_state.pres_summary)
                 st.session_state.selected_pair_view = fix_sel
-                st.success("✅ Скриншоты обновлены!")
+                st.success("✅ Скриншоты обновлены и сохранены в Google Таблицу!")
                 st.rerun()
 
 # --- КОМПАКТНЫЙ ЗАГОЛОВОК И КНОПКИ ВКЛАДОК ---
@@ -627,7 +635,9 @@ if run_btn:
         src_hedges = [t.text for t in src_alpha if is_epistemic_token(t)]
         src_conns = extract_discourse_connectors(src_doc)
 
-        doc_pdf = fitz.open(stream=pdf_file.read(), filetype="pdf")
+        pdf_raw_bytes = pdf_file.read()
+        doc_pdf = fitz.open(stream=pdf_raw_bytes, filetype="pdf")
+        jpg_slides = render_all_slides_jpg(pdf_raw_bytes)
         total_pages = len(doc_pdf)
         records, all_pres_text = [], []
 
@@ -641,7 +651,7 @@ if run_btn:
             slide_text = page.get_text("text").strip()
             all_pres_text.append(slide_text)
 
-            jpg_bytes = render_slide_jpg_bytes(page)
+            jpg_bytes = jpg_slides[idx]
             img_path = os.path.join(IMG_DIR, f"{art_id}_{service_name}_{idx + 1}.jpg")
             with open(img_path, "wb") as f_out:
                 f_out.write(jpg_bytes)
